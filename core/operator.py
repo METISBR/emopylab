@@ -9,6 +9,16 @@ from typing import Any, Callable, Optional
 import numpy as np
 
 
+def fallback_rng() -> np.random.Generator:
+    """Generator for a code path that was handed none.
+
+    It is seeded from NumPy's global state instead of fresh operating-system entropy. A run that seeded the global
+    state (the runner does, through ``seed_all_hardware_backends``) therefore stays reproducible even when a solver
+    reaches an operator without passing its generator; a process that never seeded anything still gets a random one.
+    """
+    return np.random.default_rng(int(np.random.randint(0, 2**31 - 1)))
+
+
 def default_random_state(func_or_seed=None, *, seed=None):
     """
     Decorator that provides a default random state to functions/methods.
@@ -18,7 +28,7 @@ def default_random_state(func_or_seed=None, *, seed=None):
         def wrapper(*args, random_state=None, **kwargs):
             if random_state is None:
                 seed_to_use = kwargs.pop("seed", default_seed)
-                random_state = np.random.default_rng(seed_to_use)
+                random_state = fallback_rng() if seed_to_use is None else np.random.default_rng(seed_to_use)
             return func(*args, random_state=random_state, **kwargs)
         return wrapper
 

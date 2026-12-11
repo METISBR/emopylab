@@ -11,6 +11,7 @@ import numpy as np
 
 from core.callback import Callback
 from core.evaluator import Evaluator
+from core.problem import EvaluationBudgetExhausted
 from core.population import Population
 from core.result import Result, Meta
 
@@ -237,8 +238,11 @@ class Algorithm:
         return self
 
     def run(self) -> Result:
-        while self.has_next():
-            self.next()
+        try:
+            while self.has_next():
+                self.next()
+        except EvaluationBudgetExhausted:
+            self._stop_at_budget()
         return self.result()
 
     def has_next(self) -> bool:
@@ -256,11 +260,75 @@ class Algorithm:
 
     def next(self) -> None:
         infills = self.infill()
-        if infills is not None:
-            self.evaluator.eval(self.problem, infills, algorithm=self)
-            self.advance(infills=infills)
-        else:
-            self.advance()
+        if self._budget_exhausted_mid_generation:
+            # The evaluation budget ran out inside this generation and the solver could not use the partial
+            # offspring: stop here with the last complete population.
+            self._stop_at_budget()
+            return
+        try:
+            if infills is not None:
+                self.evaluator.eval(self.problem, infills, algorithm=self)
+                self.advance(infills=infills)
+            else:
+                self.advance()
+        except EvaluationBudgetExhausted:
+            self._stop_at_budget()
+        except Exception:
+            if not getattr(self.problem, "fe_cap_hit", False):
+                raise
+            self._stop_at_budget()
+
+    # -- function-evaluation budget ------------------------------------------------------------------------------
+
+    _budget_exhausted_mid_generation = False
+
+    def _remaining_evaluations(self) -> Optional[int]:
+        """Evaluations left under an evaluation-count termination, or ``None`` for any other criterion."""
+        termination = getattr(self, "termination", None)
+        if termination is None:
+            return None
+        max_evals = getattr(termination, "n_max_evals", getattr(termination, "n_max_eval", None))
+        if max_evals is None:
+            return None
+        spent = getattr(self.evaluator, "n_eval", 0) if self.evaluator is not None else getattr(self, "n_evals", 0)
+        return int(max_evals) - int(spent)
+
+    def _arm_evaluation_cap(self) -> None:
+        """Publish the budget on the problem (``problem.fe_cap``, in units of ``problem.n_fe``).
+
+        Variation operators that evaluate their own offspring (``operators.utility_functions``) read it and never
+        evaluate past it, so the budget is exact for them too, not only for solvers evaluated by the ``Evaluator``.
+        """
+        problem = self.problem
+        if problem is None:
+            return
+        remaining = self._remaining_evaluations()
+        try:
+            problem.fe_cap = None if remaining is None else int(getattr(problem, "n_fe", 0)) + max(0, remaining)
+            problem.fe_cap_hit = False
+        except Exception:  # noqa: BLE001  (problems with __slots__ simply keep the uncapped behaviour)
+            pass
+
+    def _stop_at_budget(self) -> None:
+        self._budget_exhausted_mid_generation = True
+        try:
+            self.problem.fe_cap = None      # disarm: reference fronts and reporting evaluations are not budgeted
+        except Exception:  # noqa: BLE001
+            pass
+        if self.termination is not None:
+            try:
+                self.termination.terminate()
+            except Exception:  # noqa: BLE001
+                self.termination.force_termination = True
+        if self.opt is None:
+            try:
+                self._set_optimum()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            self.finalize()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _initialize(self) -> None:
         self.start_time = time.time()
@@ -272,25 +340,36 @@ class Algorithm:
         if self.problem is None:
             raise ValueError("Please call `setup(problem)` before calling next().")
 
-        if not self.is_initialized:
-            self._initialize()
-            infills = self._initialize_infill()
-        else:
-            infills = self._infill()
+        self._arm_evaluation_cap()
+        try:
+            if not self.is_initialized:
+                self._initialize()
+                infills = self._initialize_infill()
+            else:
+                infills = self._infill()
+        except EvaluationBudgetExhausted:
+            self._budget_exhausted_mid_generation = True
+            return None
+        except Exception:
+            # A solver that cannot continue with the partial offspring left by the budget stops cleanly;
+            # any other failure is a real error.
+            if not getattr(self.problem, "fe_cap_hit", False):
+                raise
+            self._budget_exhausted_mid_generation = True
+            return None
 
         if infills is not None and len(infills) > 0:
-            # Check if evaluation budget requires infill truncating
-            if hasattr(self, "termination") and self.termination is not None:
-                max_evals = getattr(self.termination, "n_max_evals", getattr(self.termination, "n_max_eval", None))
-                if max_evals is not None:
-                    curr_evals = getattr(self.evaluator, "n_eval", 0) if self.evaluator is not None else getattr(self, "n_evals", 0)
-                    remaining = int(max_evals) - int(curr_evals)
-                    if remaining > 0 and len(infills) > remaining:
-                        infills = infills[:remaining]
+            # Offspring still to be evaluated by the Evaluator: keep only what the budget allows.
+            remaining = self._remaining_evaluations()
+            if remaining is not None:
+                pending = sum(1 for ind in infills if "F" not in (getattr(ind, "evaluated", None) or ()))
+                if 0 < remaining < pending:
+                    infills = infills[:remaining]
         return infills
 
     def advance(self, infills: Optional[Population] = None, **kwargs: Any) -> Any:
         self.off = infills
+        self._opt_source = None
 
         if not self.is_initialized:
             self.n_iter = 1
@@ -322,6 +401,11 @@ class Algorithm:
         return ret
 
     def result(self) -> Result:
+        try:
+            if self.problem is not None and getattr(self.problem, "fe_cap", None) is not None:
+                self.problem.fe_cap = None  # the run is over: later evaluations of the problem are not budgeted
+        except Exception:  # noqa: BLE001
+            pass
         res = Result()
         res.start_time = self.start_time
         res.end_time = time.time()
@@ -385,11 +469,19 @@ class Algorithm:
     def tell(self, *args: Any, **kwargs: Any) -> Any:
         return self.advance(*args, **kwargs)
 
+    # Population the optimum was last filtered from during the current ``advance`` (None: not filtered yet).
+    _opt_source: Any = None
+
     def _set_optimum(self) -> None:
         self.opt = _default_filter_optimum(self.pop, least_infeasible=True)
+        self._opt_source = self.pop
 
     def _post_advance(self) -> None:
-        self._set_optimum()
+        # Most solvers refresh the optimum as the last step of ``_advance``. Filtering the same population a second
+        # time here costs a full non-dominated pass per generation, so it is done only when that has not happened.
+        if self._opt_source is None or self._opt_source is not self.pop:
+            self._set_optimum()
+        self._opt_source = None
 
         if self.termination is not None:
             self.termination.update(self)

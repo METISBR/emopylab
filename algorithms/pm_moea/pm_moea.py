@@ -40,6 +40,8 @@ def binary_crossover(P1, P2, rng):
 
 def binary_mutation(off, rng):
     N, D = off.shape
+    if D == 0:
+        return off.copy()
     one = off.mean(axis=1, keepdims=True)
     r = np.minimum(np.minimum(1.0 / D, 2 * one), 2 * (1 - one))
     with np.errstate(all="ignore"):

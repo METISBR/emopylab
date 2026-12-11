@@ -55,6 +55,15 @@ def at_least_2d_array(x, extend_as: str = "row", return_if_reshaped: bool = Fals
         return x
 
 
+
+class EvaluationBudgetExhausted(BaseException):
+    """Raised by ``Problem.evaluate`` when a batch would exceed the armed function-evaluation budget.
+
+    It derives from ``BaseException`` on purpose: solver code is full of broad ``except Exception`` blocks, and a
+    budget stop must reach ``Algorithm.run`` instead of being swallowed half-way through a generation.
+    """
+
+
 class LoopedElementwiseEvaluation:
     """Default sequential evaluation for elementwise problems."""
 
@@ -208,7 +217,17 @@ class Problem:
 
         # Function-evaluation accounting lives on the problem (single funnel for every
         # caller: evaluator, variation operators, surrogate refinement, ...).
-        self.n_fe = getattr(self, "n_fe", 0) + (len(X) if hasattr(X, "__len__") and not only_single_value else 1)
+        n_requested = len(X) if hasattr(X, "__len__") and not only_single_value else 1
+        fe_cap = getattr(self, "fe_cap", None)
+        if fe_cap is not None and int(getattr(self, "n_fe", 0)) + n_requested > int(fe_cap):
+            # An evaluation-count termination is armed (core.algorithm.Algorithm._arm_evaluation_cap) and this
+            # batch would cross it: nothing is evaluated, and the solver is stopped by the exception.
+            self.fe_cap_hit = True
+            raise EvaluationBudgetExhausted(
+                f"evaluation budget reached: {n_requested} evaluation(s) requested, "
+                f"{max(0, int(fe_cap) - int(getattr(self, 'n_fe', 0)))} left"
+            )
+        self.n_fe = getattr(self, "n_fe", 0) + n_requested
 
         _out = self.do(X, return_values_of, *args, **kwargs)
 

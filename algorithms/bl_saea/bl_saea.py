@@ -107,7 +107,7 @@ class BLSAEA(LoopAlgorithm):
         hist = [obj[int(np.argmin(fit))]]
         v0 = P.var(0, ddof=1)
         alpha, gen = 1.0, 0
-        while alpha > 1e-5 and gen <= self.ll_max_gens:
+        while alpha > 1e-5 and gen <= self.ll_max_gens and (self._remaining_evaluations() or 0) > self.N:
             mate = tournament(2, n, fit, rng=rng)
             off = self._ga(P[mate], lo, up)
             oo, oc = self._ll(xu, off)
@@ -144,6 +144,11 @@ class BLSAEA(LoopAlgorithm):
         return np.where(pc <= 0, obj, pc + 1e10)
 
     # ------------------------------------------------------------------------------------------ main loop
+    def _budget_left(self, reserve: int = 0) -> bool:
+        """Return True when enough evaluations remain for at least `reserve` more calls."""
+        r = self._remaining_evaluations()
+        return r is None or r > reserve
+
     def _initialize_infill(self):
         pr, rng = self.problem, self.rng
         self.ulN = self.N // 2
@@ -151,7 +156,9 @@ class BLSAEA(LoopAlgorithm):
         DU = getattr(pr, "DU", max(1, pr.n_var // 2))
         lo, up = self.lower[:DU], self.upper[:DU]
         self.ulP = lo + lhs_design(rng, self.ulN, DU) * (up - lo)
-        res = [self._ll_search(self.ulP[i]) for i in range(self.ulN)]
+        res = [self._ll_search(self.ulP[i]) for i in range(self.ulN) if self._budget_left(reserve=self.N)]
+        self.ulP = self.ulP[: len(res)]
+        self.ulN = len(res)
         self.llP = np.array([r[0] for r in res])
         self.llF = np.array([r[1] for r in res])
         self.lcon = np.array([np.atleast_1d(r[2]) for r in res])

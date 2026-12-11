@@ -31,6 +31,17 @@ class LLMFormulationService:
         ast.Lambda,
     )
     _ALLOWED_IMPORT_ROOTS = {"numpy", "core", "jax", "typing", "math", "metrics", "problems"}
+    # Of the platform's own ``core`` package only the modelling substrates are importable from generated code;
+    # the CLI, execution, LLM, registry and utility layers (file, process and network access) are not.
+    _ALLOWED_CORE_SUBMODULES = ("core.problem", "core.tensor")
+    # Dunder attributes generated code may touch. Everything else (``__subclasses__``, ``__globals__``,
+    # ``__builtins__``, ``__dict__``, ``__mro__``, ...) is the classic route out of a restricted namespace.
+    _ALLOWED_DUNDER_ATTRS = frozenset({"__init__", "__name__", "__class__", "__doc__", "__call__", "__len__"})
+    # File and foreign-memory entry points reachable through the whitelisted numerical libraries.
+    _BLOCKED_ATTR_NAMES = frozenset({
+        "save", "savez", "savez_compressed", "savetxt", "load", "loadtxt", "genfromtxt", "fromfile", "fromregex",
+        "tofile", "memmap", "open_memmap", "DataSource", "npyio", "ctypeslib", "f2py", "dump", "dumps",
+    })
     _PROMPT_SIGNATURE_MARKER = "made by emopylab"
     _BLOCKED_CALL_NAMES = {"open", "eval", "exec", "compile", "__import__", "input", "breakpoint"}
     _BLOCKED_ATTR_CALLS = {
@@ -1468,14 +1479,20 @@ class LLMFormulationService:
                 continue
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    root = str(alias.name or "").split(".")[0]
-                    if root not in cls._ALLOWED_IMPORT_ROOTS:
+                    if not cls._is_import_allowed(str(alias.name or "")):
                         issues.append(f"Unsupported import: {alias.name}")
             if isinstance(node, ast.ImportFrom):
                 module = str(getattr(node, "module", "") or "")
-                root = module.split(".")[0] if module else ""
-                if root not in cls._ALLOWED_IMPORT_ROOTS:
+                if int(getattr(node, "level", 0) or 0) != 0 or not cls._is_import_allowed(module):
                     issues.append(f"Unsupported import-from: {module or '<empty module>'}")
+            if isinstance(node, ast.Attribute):
+                attr = str(node.attr)
+                if cls._is_dunder(attr) and attr not in cls._ALLOWED_DUNDER_ATTRS:
+                    issues.append(f"Unsupported attribute access: .{attr}")
+                elif attr in cls._BLOCKED_ATTR_NAMES:
+                    issues.append(f"Unsupported attribute access: .{attr} (file or foreign-memory I/O)")
+            if isinstance(node, ast.Name) and cls._is_dunder(node.id) and node.id != "__name__":
+                issues.append(f"Unsupported name: {node.id}")
             if isinstance(node, ast.Call):
                 fn = node.func
                 if isinstance(fn, ast.Name):
@@ -1521,10 +1538,34 @@ class LLMFormulationService:
     ) -> Any:
         if level != 0:
             raise ImportError("Relative imports are not allowed in generated artifacts.")
-        root = str(name or "").split(".", 1)[0]
-        if root not in cls._ALLOWED_IMPORT_ROOTS:
+        if not cls._is_import_allowed(str(name or "")):
             raise ImportError(f"Unsupported import: {name}")
         return builtins.__import__(name, globals, locals, fromlist, level)
+
+    @staticmethod
+    def _is_dunder(name: str) -> bool:
+        return len(name) > 4 and name.startswith("__") and name.endswith("__")
+
+    @classmethod
+    def _is_import_allowed(cls, module: str) -> bool:
+        """Whitelist check shared by the static analyzer and the import hook of the exec namespace."""
+        if not module:
+            return False
+        root = module.split(".", 1)[0]
+        if root not in cls._ALLOWED_IMPORT_ROOTS:
+            return False
+        if root == "core":
+            return any(module == allowed or module.startswith(allowed + ".") for allowed in cls._ALLOWED_CORE_SUBMODULES)
+        return True
+
+    @classmethod
+    def _guarded_getattr(cls, obj: Any, name: Any, *default: Any) -> Any:
+        """``getattr`` for generated code: same rule as the static analyzer, for names built at run time."""
+        if not isinstance(name, str):
+            raise TypeError("attribute name must be a string")
+        if (cls._is_dunder(name) and name not in cls._ALLOWED_DUNDER_ATTRS) or name in cls._BLOCKED_ATTR_NAMES:
+            raise AttributeError(f"Access to attribute '{name}' is not allowed in generated artifacts.")
+        return getattr(obj, name, *default)
 
     @classmethod
     def _restricted_exec_namespace(cls) -> dict[str, Any]:
@@ -1535,6 +1576,7 @@ class LLMFormulationService:
         }
         safe_builtins["__build_class__"] = builtins.__build_class__
         safe_builtins["__import__"] = cls._safe_generated_import
+        safe_builtins["getattr"] = cls._guarded_getattr
         return {
             "__builtins__": safe_builtins,
             "__name__": "__emopylab_llm_artifact__",

@@ -11,6 +11,7 @@ Structural and Multidisciplinary Optimization, 2014, 49: 771-793.
 """
 
 import numpy as np
+from core.operator import fallback_rng
 from core.problem import Problem
 
 
@@ -44,7 +45,7 @@ class _BaseTP(Problem):
         n, D = dec.shape
         H = self.H if n_perturb is None else int(n_perturb)
         delta = self.delta * (self.xu - self.xl)
-        rng = np.random.default_rng() if rng is None else rng
+        rng = fallback_rng() if rng is None else rng
         X = np.empty((H, n, D))
         for i in range(n):  # an independent Latin design per solution
             w, _ = UniformPoint(H, D, "Latin", rng=rng)

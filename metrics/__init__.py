@@ -69,3 +69,31 @@ __all__ = [
     "calc_h_adap",
     "analyze_quantile_sensitivity",
 ]
+
+
+# --- DeltaP/hausdorff in spawned workers -------------------------------------
+# `cli benchmark --workers N` uses a spawn pool: each worker re-imports `metrics`
+# and loses any monkey-patch done in the parent, so sidecars end up without
+# `hausdorff`/`DeltaP` and `stats --metric hausdorff` (finalizer) has nothing to
+# read. This package is imported by every worker, so patching here (gated by
+# EMOPYLAB_FORCE_DELTAP=1) reaches them without touching core/.
+import os as _os
+
+if _os.environ.get("EMOPYLAB_FORCE_DELTAP") == "1":
+    from metrics import evaluator as _evaluator
+
+    _orig_evaluate_front = _evaluator.evaluate_front
+    if not getattr(_orig_evaluate_front, "_deltap_patched", False):
+
+        def _evaluate_front_with_deltap(F, pf_true=None, metrics=None, context=None):
+            if metrics is None:
+                metrics = ["hv_fast", "hausdorff"]  # so HV (Sobol 2^11) e Delta_p (p=1)
+            context = dict(context or {})
+            context["p"] = 1  # Delta_1 fixado pelo protocolo do artigo (nao depende de default)
+            context["hv_mc_samples"] = 2 ** 11  # mesmo estimador do credito do bandit
+            return _orig_evaluate_front(F, pf_true=pf_true, metrics=metrics, context=context)
+
+        _evaluate_front_with_deltap._deltap_patched = True  # type: ignore[attr-defined]
+        _evaluate_front_with_deltap.__wrapped__ = _orig_evaluate_front  # type: ignore[attr-defined]
+        _evaluator.evaluate_front = _evaluate_front_with_deltap
+        evaluate_front = _evaluate_front_with_deltap

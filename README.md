@@ -34,6 +34,34 @@ If you utilize **EmoPyLab** in your scientific research, algorithms, or benchmar
 
 ## Changelog & Release Notes
 
+### [v1.0.9] — 2026-12-11
+Internal optimization and hardening pass.
+
+* **Solver robustness**: surrogate fits degrade gracefully on duplicate or underdetermined design sites; nested/bilevel initialization respects the remaining evaluation budget; shape, index, and zero-division guards in MOEA/D-family and surrogate-assisted solvers.
+* **Determinism**: degenerate line geometry uses a fixed unit direction instead of the global NumPy RNG.
+* **Metrics**: task-specific HV returns "not applicable" instead of a silent zero when the task subset is empty.
+* **Validation**: local stress sweeps over ZDT1, DTLZ1, and the full problem catalog; the shipped test suite remains green.
+
+
+### [v1.0.8] — 2026-11-10
+Release that accompanies the revised manuscript (*Swarm and Evolutionary Computation*, under review).
+
+* **Headless CLI**: new `benchmark` (algorithms x problems x objectives x seeds, statistics and LaTeX export) and `verify` (audit of manifests, sidecars and artifacts) subcommands; `--max-evals` stopping criterion; `python -m emopylab.cli` entry point.
+* **Exact evaluation budgets**: an evaluation-count termination is enforced at the single evaluation funnel, so a run never spends more evaluations than requested and the last generation is truncated to what is left.
+* **Thread-oversubscription control**: campaign workers (CLI and Experiment Module) run on one numerical thread each (`core/execution/threads.py`).
+* **Provenance**: campaign manifests with a configuration digest, sealed run sidecars (software environment, digests of `F`/`X` and of the written files) and sealed MCDM decision records (`core/execution/provenance.py`).
+* **Statistics**: Wilcoxon and Friedman return their test statistics; `analyze_campaign` runs Wilcoxon + Holm, $\hat{A}_{12}$, Friedman, Kendall's $W$ and win/tie/loss over a directory of sidecars.
+* **MCDM**: TOPSIS, PROMETHEE II, Compromise Programming ($L_p$, $p \in \{1, 2, \infty\}$), VIKOR and weighted sum; entropy and Rank-Order Centroid weights; back-mapping of the selected row to its decision vector $\mathbf{x}^*$ and constraint values $\mathbf{g}^*$.
+* **Welded beam (`WeldedBeam4Obj`)**: four-objective formulation after Ray & Liew (2002) with 7 constraints, registered in `problems.registry`.
+* **Hypervolume dispatch**: exact up to $M \le 5$, Fast-MC from $M \ge 6$, in the normalized space whenever the true front is known.
+* **Non-dominated sorting**: compiled ENS-BS and first-front kernels (`core/nds/ens.py`) that return the same fronts as the interpreted reference kernel, which stays available as `efficient_non_dominated_sort_reference`; the optimum is filtered once per generation instead of twice.
+* **Sandbox of the formulation assistant**: file I/O through NumPy, dunder-attribute traversal, run-time `getattr` of blocked names and imports outside `numpy`, `jax`, `math`, `typing`, `core.problem`, `core.tensor`, `problems` and `metrics` are rejected.
+* **Language model scope**: the local language model is used by the problem-formulation assistant only. MaACO and TC-MaOEA no longer contain a language-model hook; MaACO adapts its operators with a deterministic rule-based policy and follows the seed of the run.
+* **Telemetry**: live window of the last 100 front checkpoints with older ones streamed to a gzip archive; run history stored as append-only gzip JSON lines (`core/execution/telemetry.py`).
+* **Catalog**: one counting rule for every catalog figure (`core.registry.taxonomy.catalog_counts`); every listed entry can be run by its listed name.
+* **Dependencies**: JAX and Plotly are optional (extras `jax` and `gui`).
+* **Reproduction package**: the scripts that generate the tables of the manuscript are in `benchmarks/` and their outputs in `resultados/` (see [Reproducing the Article](#reproducing-the-article)).
+
 ### [v1.0.7] — 2026-10-03
 * **Algorithmic Stability & Integration Fix (Benchmark Readiness)**: Comprehensive architectural robustness applied to specialized algorithms to guarantee seamless execution on continuous single-level benchmarks (e.g., `ZDT1`, `DTLZ1`) during large-scale stress-testing:
   * **Bilevel Fallbacks (`BLEAQII`, `BLSAEA`, `NBLEA`)**: Injected `getattr` fallbacks for bilevel properties (`DU`, `DL`, `C`, `maxFElower`), degrading gracefully to single-level execution without crashing.
@@ -80,14 +108,14 @@ If you utilize **EmoPyLab** in your scientific research, algorithms, or benchmar
 2. [Overview & Core Value Proposition](#overview--core-value-proposition)
 3. [Key Differentiators & Scientific Highlights](#key-differentiators--scientific-highlights)
 4. [Architecture & Design Principles](#architecture--design-principles)
-5. [Hardware Acceleration & Benchmarks](#hardware-acceleration--benchmarks)
+5. [Kernel Benchmarks](#kernel-benchmarks)
 6. [Installation & Requirements](#installation--requirements)
 7. [Quickstart Guide (Headless & Python API)](#quickstart-guide-headless--python-api)
 8. [Desktop Workstation GUI](#desktop-workstation-gui)
 9. [Multi-Criteria Decision Making (MCDM)](#multi-criteria-decision-making-mcdm)
 10. [Statistical Inference & LaTeX Table Synthesis](#statistical-inference--latex-table-synthesis)
 11. [Algorithm & Problem Catalog Taxonomy](#algorithm--problem-catalog-taxonomy)
-12. [Testing & Quality Assurance](#testing--quality-assurance)
+12. [Reproducing the Article](#reproducing-the-article)
 13. [Citation](#citation)
 14. [License](#license)
 
@@ -99,12 +127,12 @@ Empirical research in Multi- and Many-Objective Optimization ($M \ge 2$) has his
 
 **EmoPyLab** addresses these bottlenecks by establishing an end-to-end tensor-native optimization ecosystem in Python:
 
-* **Columnar Structure-of-Arrays (SoA):** Eliminates per-individual Python heap objects in favor of contiguous memory tensors ($X \in \mathbb{R}^{N \times D}$, $F \in \mathbb{R}^{N \times M}$, $G \in \mathbb{R}^{N \times K}$).
+* **Columnar Structure-of-Arrays (SoA):** Problem evaluation, variation and the analytical kernels work on contiguous tensors ($X \in \mathbb{R}^{N \times D}$, $F \in \mathbb{R}^{N \times M}$, $G \in \mathbb{R}^{N \times K}$) that are handed to an accelerator backend without conversion; the generational loop that orchestrates them is interpreted Python.
 * **Hardware Acceleration with Transparent Fallback:** Native execution on NVIDIA CUDA, AMD ROCm, Apple Silicon Metal (JAX/MLX), and vectorized CPU SIMD (AVX-512).
-* **High-Throughput Many-Objective Sorting:** Deductive Efficient Non-Dominated Sorting (ENS, $\mathcal{O}(M N \sqrt{N})$) and Bitwise GPU Boolean Matrix Sorting.
-* **Scalable Metric Evaluation:** JIT-compiled tensor indicators (IGD+, GD+, Spacing) and dynamic sample-pruned quasi-Monte Carlo Hypervolume (Fast-MC) for $M > 4$.
+* **High-Throughput Many-Objective Sorting:** Efficient Non-dominated Sorting with Binary Search (ENS-BS, $\mathcal{O}(M N \log F)$ comparisons on average, compiled kernel) and a GPU Boolean-matrix dominance kernel for large populations.
+* **Scalable Metric Evaluation:** Tensor indicators (IGD+, GD+, Spacing), exact hypervolume up to $M \le 5$ and Sobol quasi-Monte Carlo hypervolume (Fast-MC) from $M \ge 6$.
 * **Dual Modality:** Decoupled headless CLI for supercomputing clusters (Slurm/HPC) and a modern, memory-safe Desktop Workstation (PySide6 / Qt6).
-* **Integrated Decision Support (MCDM):** In-situ compromise solution extraction (TOPSIS, PROMETHEE II, Compromise Programming) with SHA-256 cryptographic provenance.
+* **Integrated Decision Support (MCDM):** In-situ compromise selection (TOPSIS, PROMETHEE II, Compromise Programming, VIKOR, weighted sum) with decision-space back-mapping and SHA-256 sealed records.
 
 ---
 
@@ -114,12 +142,12 @@ Empirical research in Multi- and Many-Objective Optimization ($M \ge 2$) has his
 |---|---|---|---|
 | **Memory Model** | Row-major Python objects (High GC overhead) | Proprietary matrix workspace | **Columnar SoA Tensor Matrices** |
 | **Hardware Execution** | Single-threaded CPU / Basic Multiprocessing | CPU-only | **Heterogeneous GPU/NPU & CPU SIMD** |
-| **Non-Dominated Sort** | Fast NDS ($\mathcal{O}(M N^2)$) | Standard NDS | **ENS ($\mathcal{O}(M N \sqrt{N})$) & GPU Bitwise** |
-| **Hypervolume ($M > 4$)** | Timeout / Combinatorial Explosion | Slow approximation | **Quasi-Monte Carlo Fast-MC ($< 60$ ms)** |
-| **Campaign Execution** | Sequential iteration | Manual scripts | **Parallel Multi-Seed Vectorization (`vmap`)** |
-| **Decision Support** | External / Manual CSV parsing | Basic manual selection | **Embedded TOPSIS & PROMETHEE II** |
-| **Reproducibility** | Manual seed logging | Session export | **Immutable SHA-256 Cryptographic Ledger** |
-| **Desktop Stability** | Memory leaks during long runs | High RAM consumption | **Ring-Buffer Decoupled UI ($< 150$ MB RAM)** |
+| **Non-Dominated Sort** | Fast NDS ($\mathcal{O}(M N^2)$) | Standard NDS | **ENS-BS ($\mathcal{O}(M N \log F)$ on average) & GPU Boolean matrix** |
+| **Hypervolume** | Exact algorithms, exponential in $M$ | Sampling approximation | **Exact WFG up to $M \le 5$, Sobol quasi-Monte Carlo from $M \ge 6$** |
+| **Campaign Execution** | Sequential iteration | Manual scripts | **Paired multi-seed worker pools, one numerical thread per worker** |
+| **Decision Support** | External / Manual CSV parsing | Basic manual selection | **Embedded TOPSIS, PROMETHEE II, Compromise Programming with back-mapping** |
+| **Reproducibility** | Manual seed logging | Session export | **SHA-256 sealed manifests, run sidecars and `emopylab verify`** |
+| **Desktop Stability** | Unbounded history in memory | High RAM consumption | **100-checkpoint live window with a compressed archive on disk** |
 
 ---
 
@@ -153,35 +181,46 @@ Empirical research in Multi- and Many-Objective Optimization ($M \ge 2$) has his
 
 ---
 
-## Hardware Acceleration & Supercomputer Benchmarks (Santos Dumont LNCC)
+## Kernel Benchmarks
 
-Empirical throughput and speedup measurements evaluated directly on the **Santos Dumont Supercomputer** (Bull Sequana X1000 GPU partition, **NVIDIA Tesla V100-SXM2-32GB** with CUDA 12.6 / CuPy vs. Intel Xeon Gold 6148), using **real benchmark problems (DTLZ2, MaF1)** and real approximation populations obtained via **NSGA-III**:
+The figures below are the ones reported in Table 3 of the manuscript. Timings depend on the machine; the scripts in
+`benchmarks/` repeat each measurement and write the raw values to `resultados/`.
 
-### 1. Distance Metric Scalability (IGD+ on Real Pareto Fronts)
+### 1. Hypervolume: exact WFG against Fast-MC (Sobol quasi-Monte Carlo), $N = 50$, 30 runs
 
-| Problem | Objectives ($M$) | Actual Population ($N$) | CPU Baseline (NumPy) | GPU Tensor Kernel (Tesla V100) | **Speedup** | Fast-MC Hypervolume |
-|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **DTLZ2** | $M = 3$ | $N = 395$ | 3.57 ms | 0.44 ms | **8.09×** | 0.044 s |
-| **DTLZ2** | $M = 5$ | $N = 495$ | 4.74 ms | 0.33 ms | **14.36×** | 0.236 s |
-| **MaF1** | $M = 8$ | $N = 450$ | 6.71 ms | 0.33 ms | **20.53×** | 0.304 s |
-| **MaF1** | $M = 10$ | $N = 440$ | 7.82 ms | 0.33 ms | **23.45×** | 0.385 s |
-| **MaF1** | $M = 15$ | $N = 240$ | 4.35 ms | 0.18 ms | **24.11×** | 0.224 s |
-### 2. High-Dimensional Hypervolume Scaling ($M > 4$)
+| Dimension ($M$) | Exact WFG | Fast-MC, $K = 10^4$ | Mean error | Fast-MC, $K = 10^5$ | Mean error |
+|:---:|:---:|:---:|:---:|:---:|:---:|
+| $M = 3$ | 3.26 ms | 2.76 ms | 0.13% | 7.75 ms | 0.02% |
+| $M = 4$ | 18.54 ms | 3.46 ms | 0.13% | 8.63 ms | 0.04% |
+| $M = 5$ | 190.67 ms | 3.89 ms | 0.20% | 14.24 ms | 0.05% |
+| $M = 6$ | 2,242.91 ms | 8.37 ms | 0.29% | 53.41 ms | 0.06% |
+| $M = 8$ | not run (exponential in $M$) | 5.02 ms | -- | 18.04 ms | -- |
 
-| Dimension ($M$) | Sample Size ($N$) | Exact Algorithm | EmoPyLab Fast-MC Engine | Status |
+Source: `benchmarks/benchmark_table2_hv.py` → `resultados/table2_hv_benchmark.json`. The dispatcher of the platform
+uses the exact algorithm up to $M \le 5$ and Fast-MC from $M \ge 6$.
+
+### 2. IGD+ on a tensor backend ($N = 1000$, Apple Silicon MLX)
+
+| Dimension ($M$) | NumPy baseline | MLX | Speedup |
+|:---:|:---:|:---:|:---:|
+| $M = 3$ | 12.32 ms | 1.10 ms | 11.16× |
+| $M = 5$ | 14.40 ms | 1.33 ms | 10.84× |
+| $M = 8$ | 12.51 ms | 1.76 ms | 7.10× |
+| $M = 15$ | 17.69 ms | 4.14 ms | 4.28× |
+
+Script: `benchmarks/benchmark_table3_igd_backend.py` (measures every installed backend against NumPy).
+
+### 3. Non-dominated sorting: ENS-BS against classical FNDS (interpreted kernels)
+
+| Configuration | Classical FNDS | ENS-BS | Speedup | Comparisons saved |
 |:---:|:---:|:---:|:---:|:---:|
-| **$M = 3$** | $N = 50$ | 0.21 ms | 0.21 ms | Exact Sweep-line |
-| **$M = 5$** | $N = 50$ | 0.08 ms | 35.39 ms | Exact Decomposition |
-| **$M = 6$** | $N = 50$ | *Timeout (>10 min)* | **36.40 ms** | Fast-MC (Sobol Sample Pruning) |
-| **$M = 8$** | $N = 50$ | *Timeout (>10 min)* | **48.11 ms** | Fast-MC (Sobol Sample Pruning) |
-| **$M = 10$** | $N = 50$ | *Timeout (>10 min)* | **57.04 ms** | Fast-MC (Sobol Sample Pruning) |
+| $N = 500$, $M = 5$ | 74.20 ms | 42.72 ms | 1.74× | 58.2% |
+| $N = 1000$, $M = 3$ | 224.60 ms | 138.50 ms | 1.62× | 64.1% |
+| $N = 1000$, $M = 5$ | 300.72 ms | 165.45 ms | 1.82× | 61.5% |
+| $N = 2000$, $M = 3$ | 931.05 ms | 538.89 ms | 1.73× | 68.3% |
 
-### 3. Non-Dominated Sorting Throughput
-
-| Dimension ($M$) | Population ($N$) | Classic FNDS | EmoPyLab Deductive ENS | **Speedup** |
-|:---:|:---:|:---:|:---:|:---:|
-| **$M = 3$** | $N = 1000$ | 3.17 ms | 0.54 ms | **5.83×** |
-| **$M = 5$** | $N = 500$ | 0.85 ms | 0.28 ms | **3.08×** |
+Script: `benchmarks/benchmark_table3_ens.py`. Since release 1.0.8 the default sorting path is a compiled ENS-BS
+kernel that returns the same fronts; the script times it next to the two interpreted kernels of the table.
 
 ---
 
@@ -204,10 +243,10 @@ pip install -e .
 
 ### Dependencies
 
-* **Core Runtime:** `numpy>=2.3`, `scipy>=1.16`, `matplotlib>=3.10`, `psutil>=7.2`
-* **Hardware Acceleration (Optional):** `jax>=0.9`, `jaxlib>=0.9`, `mlx>=0.21` (Apple Silicon)
-* **Desktop Workstation (Optional):** `PySide6>=6.10`, `qt-material>=2.17`, `qtawesome>=1.3`
-* **Test Suite:** `pytest>=9.0`, `scikit-learn>=1.8`
+* **Core runtime:** `numpy>=2.3`, `numba>=0.66`, `scipy>=1.16`, `matplotlib>=3.10`, `psutil>=7.2`, `torch>=2.0`
+* **Accelerator backends (optional):** `pip install -e ".[mlx]"` (Apple Silicon), `".[jax]"`, `".[cupy]"`
+* **Desktop workspace (optional):** `pip install -e ".[gui]"` (`PySide6`, `qt-material`, `qtawesome`, `plotly`)
+* **Formulation assistant (optional):** `pip install -e ".[llm]"` (`llama-cpp-python`)
 
 ---
 
@@ -236,9 +275,50 @@ print(f"Quality Indicators: {result.metrics}")
 ### 2. Multi-Seed Campaign via Headless CLI
 
 ```bash
-# Run a 30-seed benchmark in parallel across 8 CPU/GPU workers:
+# One algorithm on one problem, 30 seeds, 8 worker processes:
 emopylab run --algo GASDE --problem DTLZ2 --n-var 12 --n-obj 3 --pop-size 100 --n-gen 250 --n-runs 30 --n-workers 8 --out-dir results_dtlz2
+
+# Algorithms x problems x objectives x seeds, with statistics and a LaTeX table at the end:
+python -m emopylab.cli benchmark \
+  --algorithms nsga2,nsga3,moead,rvea \
+  --problems maf1,maf2,maf3,maf4,maf5 \
+  --objectives 5,10,15 \
+  --seeds 30 \
+  --backend cuda \
+  --workers 36 \
+  --export-latex results.tex \
+  --manifest-dir ./manifests
+
+# Check every checksum written by the campaign (manifest, sidecars, front and decision files):
+emopylab verify ./manifests
 ```
+
+`emopylab <command>` and `python -m emopylab.cli <command>` are the same program.
+
+* **Stopping criterion.** `--n-gen G` stops by generations. `--max-evals E` stops by function evaluations and takes
+  precedence when given.
+* **Seeds.** `--seeds 30 --seed-base 1 --seed-step 1` is an arithmetic schedule shared by all algorithms, so runs
+  are paired by seed on every instance.
+* **Workers.** Each worker process runs one optimization on a single numerical thread (`OMP_NUM_THREADS`,
+  `OPENBLAS_NUM_THREADS`, `MKL_NUM_THREADS`, `VECLIB_MAXIMUM_THREADS` and `NUMEXPR_NUM_THREADS` are set to 1), so
+  `W` workers never start `W x cores` BLAS threads. `--workers 0` uses all cores but a 10% reserve.
+* **Backend.** `--backend` requests a tensor backend (`cpu`, `cuda`, `mlx`, `jax`, `cupy`, `auto`); the sidecar
+  records the one that was actually active.
+* **Outputs.** Per run: `front_*.csv` (objectives), `x_*.csv` (decision vectors, row-aligned with the front) and
+  `meta_*.json` (sealed sidecar). Per campaign: `manifest_campaign.json`.
+
+### 3. Reproducibility Records
+
+* `manifest_sha256` covers the configuration, selection, seed plan and backend. It is the same for the same
+  configuration on any machine and at any time; timestamps and the environment are stored beside it, not inside it.
+* Each sidecar stores the seed, budget, metrics, software environment (Python, OS kernel, NumPy/SciPy/Numba/PyTorch/
+  JAX/MLX versions), SHA-256 digests of `F` and `X`, digests of the files written, and `payload_sha256`, a checksum
+  over the whole record. `result_sha256` covers the outcome only and is identical for bit-identical reruns.
+* `emopylab verify <dir>` recomputes all of them and exits non-zero if a record or a file was changed.
+
+A matching checksum proves that a record was not altered. It does not prove that another machine reproduces the
+numbers: floating-point results can differ across BLAS builds, accelerators and library versions, which is why the
+environment is part of every record.
 
 ---
 
@@ -285,10 +365,24 @@ print(f"Closeness Score: {decision['score']:.4f}")
 print(f"Objective Coordinates: {decision['selected']}")
 ```
 
-Supported Methods:
-* **TOPSIS:** Distance to Ideal and Anti-Ideal solutions with min-max normalization.
-* **PROMETHEE II:** Positive, negative, and net outranking flows ($\Phi$).
-* **Normalized Weighted Sum:** Convex compromise programming.
+Supported Methods (`method=`):
+* **TOPSIS** (`topsis`): distance to the ideal and anti-ideal points of the weighted, min-max normalized matrix.
+* **PROMETHEE II** (`promethee`): positive, negative and net outranking flows ($\Phi$).
+* **Compromise Programming** (`l1`, `l2`, `linf`, or `compromise` with `p=`): weighted $L_p$ distance to the ideal.
+* **VIKOR** (`vikor`) and **Normalized Weighted Sum** (`weighted_sum`).
+
+Weights (`weights_text=` or the weights field of the GUI):
+* numbers, e.g. `"0.4, 0.3, 0.15, 0.15"`;
+* `"entropy"`: Shannon-entropy weights computed from the front (objectives that discriminate more weigh more);
+* `"roc: 1,3,2,4"`: Rank-Order Centroid weights from the importance rank of each objective (1 = most important).
+
+Decision-space back-mapping: pass the row-aligned decision matrix (and, optionally, the constraint matrix) and the
+result carries the decision vector and constraint values of the chosen point.
+
+```python
+decision = select_compromise_solution(front=result.F, method="promethee", weights_text="entropy", X=result.X)
+x_star = decision["x_selected"]          # decision variables of the selected compromise
+```
 
 ---
 
@@ -297,64 +391,68 @@ Supported Methods:
 Automated post-hoc statistical analysis evaluates multi-seed campaigns without external scripts:
 
 ```bash
-# Analyze experimental sidecars and generate publication-ready LaTeX tables:
-emopylab stats --results-dir results_dtlz2 --export-latex
+# Analyze the run sidecars of a campaign and write the LaTeX table (and a JSON report next to it):
+emopylab stats --results-dir ./manifests --metric igd_plus --reference nsga3 --export-latex table.tex
 ```
 
-Output:
-```latex
-\begin{table*}[t]
-\centering
-\caption{Statistical comparison of algorithm performance.}
-\label{tab:stat_comparison}
-\resizebox{\textwidth}{!}{
-\begin{tabular}{lccccr}
-\toprule
-\textbf{Algorithm} & \textbf{Sample Size ($N$)} & \textbf{Mean $\pm$ Std. Dev.} & \textbf{$p$-value} & \textbf{Effect Size} & \textbf{Decision} \\
-\midrule
-GASDE & 30 & 3.5578e-01 \pm 5.03e-02 & -- & -- & $\approx$ \\
-\bottomrule
-\end{tabular}
-}
-\end{table*}
-```
+For each instance (problem at a given number of objectives) the pipeline runs:
+* **Wilcoxon signed-rank test** of every algorithm against the reference, on the runs that share a seed, reporting
+  the statistic $W$ and the p-value;
+* **Holm-Bonferroni** step-down correction of the p-values of the instance;
+* **Vargha-Delaney $\hat{A}_{12}$** effect size with its magnitude label.
 
-Included Tests:
-* **Wilcoxon Signed-Rank Test:** Paired non-parametric comparison ($\alpha = 0.05$).
-* **Friedman Global Ranking:** Mean rank ordering across multi-problem suites.
-* **Holm / Bonferroni Post-Hoc:** Multi-hypothesis family-wise error rate control.
+Across instances it reports win/tie/loss counts ($+/\approx/-$), the **Friedman** $\chi^2_F$ with average ranks,
+and **Kendall's $W$**. The table prints mean and standard deviation per cell, the best mean in bold and the
+corrected decision symbol. `analyze_campaign()` in `core.analysis.stat_tests` returns the same report as a dict.
 
 ---
 
 ## Algorithm & Problem Catalog Taxonomy
 
-Inspect all 298 metaheuristic solvers and benchmark suites:
+Release 1.0.8 holds 303 catalog entries under `algorithms/` and 63 benchmark problem classes. Of the 303 entries,
+285 are Python adaptations of algorithms distributed with PlatEMO v4.14 and keep its naming
+(`core/registry/platemo_map.py` lists them with their PlatEMO names), 32 belong to the MOEA/D family, and one
+(`community_utils`) is the package of utilities those adaptations share.
 
 ```bash
-# List all registered algorithms:
+# List the catalog entries (each can be passed to --algo / --algorithms by the name shown):
 emopylab list --category algorithms
 
-# Inspect metaheuristic taxonomy tiers:
+# List the benchmark problem classes:
+emopylab list --category problems
+
+# Print the catalog figures and the native solvers:
 emopylab list --category taxonomy
 ```
 
 ### Architectural Tiers:
-* **Tier 1 (Native Full Implementations):** Authorial architectures with native tensor operators (e.g., LARC-NSGA-III, GCS-MaOEA, GASDE, SAGE-MOEA, SSW, MAACO).
-* **Tier 2 (Canonical Literature Solvers):** Classical EMO/MaOP algorithms (NSGA-II, NSGA-III, MOEA/D, RVEA, SPEA2, BiGE, C-MOEA/D, Two-Arch2).
-* **Tier 3 (Domain-Specific & Constrained Specialists):** Benchmark-specific heuristics and surrogate-assisted optimizers.
+* **Tier 1 (Native Full Implementations):** architectures developed in the project (e.g., GCS-MaOEA, GASDE, SAGE-MOEA, SSW, AOS-APD-MaOEA, TC-MaOEA).
+* **Tier 2 (Literature Adapters):** published algorithms exposed through the common `Algorithm` lifecycle (NSGA-II, NSGA-III, MOEA/D, RVEA, SMS-EMOA, HypE, Two-Arch2, ...).
+
+**AOS-APD-MaOEA** is listed as `aos_apd_maoea` on the CLI and exported as `AOSAPDMaOEA` from
+`algorithms.aos_apd_maoea`. Historical benchmark exports retain the earlier label `MaACO`.
 
 ---
 
-## Testing & Quality Assurance
+## Reproducing the Article
 
-EmoPyLab includes a comprehensive test suite covering mathematical contracts, hardware acceleration, numerical invariance, and desktop UI stability:
+Each table of the manuscript that reports a measurement has a script in `benchmarks/` and a raw output in
+`resultados/`. Scripts are run from the repository root.
 
-```bash
-# Run full unit and integration test suite:
-pytest -v
-```
+| Table | Script | Output | Protocol recorded in the output |
+|:---|:---|:---|:---|
+| Table 3, Panel A (hypervolume) | `benchmarks/benchmark_table2_hv.py` | `resultados/table2_hv_benchmark.json` | $N = 50$, 30 fronts per $M$, one untimed warm-up |
+| Table 3, Panel B (IGD+ backends) | `benchmarks/benchmark_table3_igd_backend.py` | written on demand | every installed backend against NumPy |
+| Table 3, Panel C (sorting) | `benchmarks/benchmark_table3_ens.py` | written on demand | FNDS, interpreted ENS-BS, compiled ENS-BS |
+| Table 4 (Santos Dumont campaign) | `benchmarks/consolidate_lncc_results.py` | `resultados/lncc_clean_statistical_results.json`, `resultados/table_clean_lncc_scientific.tex` | statistics over `resultados/lncc/` (4 solvers, $M \in \{5, 8, 10\}$, $N = 100$, 250 generations, 30 runs) |
+| Table 4 (campaign configuration) | `benchmarks/run_lncc_campaign.py` | sidecars under `results/lncc/` | the same configuration on `emopylab benchmark` |
+| Table 5 (pymoo, EvoX) | `benchmarks/run_matched_framework_benchmark.py` | `resultados/matched_framework_benchmark.json` | seeds 1-3, EmoPyLab and pymoo, 100 generations |
+| | | `resultados/matched_framework_benchmark_v2.json` | seeds 1-30, EmoPyLab, pymoo and EvoX, budget matched by evaluations, per-seed values and tests |
+| Table 6 (welded beam) | `benchmarks/run_welded_beam_mcdm.py` | `resultados/welded_beam_mcdm.json` | NSGA-II, $N = 100$, 500 generations, seed 42 |
+| Worker scaling | `benchmarks/benchmark_worker_scaling.py` | written on demand | 1, 2, 4, ... workers with and without thread control |
 
-All 138+ automated unit and integration tests pass with 100% compliance.
+`resultados/lncc/` holds the consolidated outcome of the cluster campaign (mean and standard deviation per cell).
+`emopylab verify <directory>` recomputes the checksums of any campaign written by the CLI.
 
 ---
 ## Citation
@@ -375,9 +473,9 @@ If you utilize **EmoPyLab** in your scientific research, algorithms, or benchmar
 @software{Santos_EmoPyLab_2026,
   author  = {Santos, Thiago and Xavier, Sebasti{\~a}o},
   title   = {{EmoPyLab: A High-Throughput Benchmarking Ecosystem and Open-Source Decision Platform for Evolutionary Many-Objective Optimization}},
-  month   = {9},
+  month   = {11},
   year    = {2026},
-  version = {1.0.5},
+  version = {1.0.9},
   url     = {https://github.com/METISBR/emopylab},
   license = {MIT}
 }

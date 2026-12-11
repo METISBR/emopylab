@@ -81,7 +81,7 @@ class NBLEA(LoopAlgorithm):
             return Xc, _fitness(f, g, True, C)
         pop_x, pop_f = evaluate(ll)
         fe = 0
-        while fe < getattr(pr, "maxFElower", 1000):
+        while fe < getattr(pr, "maxFElower", 1000) and self._budget_left(reserve=self.N):
             pool = tournament(2, 3, pop_f, rng=rng)
             off = pcx_operator(pop_x[pool][:, DU:], lo, up, rng)
             ox, of = evaluate(off)
@@ -97,12 +97,23 @@ class NBLEA(LoopAlgorithm):
         G = None if G is None or np.size(G) == 0 else np.asarray(G, float)
         return _fitness(F[:, 0], G, False, getattr(self.problem, "C", 0))
 
+    def _budget_left(self, reserve: int = 0) -> bool:
+        """Return True when enough evaluations remain for at least `reserve` more calls."""
+        r = self._remaining_evaluations()
+        return r is None or r > reserve
+
     def _initialize_infill(self):
         pr, rng, N, DU = self.problem, self.rng, self.N, getattr(self.problem, "DU", max(1, self.problem.n_var // 2))
         lo, up = self.lower[:DU], self.upper[:DU]
         ul = lo + rng.random((N, DU)) * (up - lo)
-        ll = np.array([self._ll_search(ul[i], None) for i in range(N)])
-        return self.evaluate(np.hstack([ul, ll]))
+        ll = [self._ll_search(ul[i], None) for i in range(N) if self._budget_left(reserve=N)]
+        if not ll:
+            # No budget for any lower-level search: fall back to one random lower-level vector so the
+            # initial population is non-empty and still evaluated (avoids a shape error below).
+            dl = len(self.lower) - DU
+            ll = [self.lower[DU:] + rng.random(dl) * (self.upper[DU:] - self.lower[DU:])]
+        ul = ul[: len(ll)]
+        return self.evaluate(np.hstack([ul, np.asarray(ll, float)]))
 
     def _initialize_advance(self, infills=None, **kwargs):
         self.pop = infills

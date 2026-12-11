@@ -102,6 +102,7 @@ def run_wilcoxon(
         "std": float("nan"),
         "ref_mean": float("nan"),
         "ref_std": float("nan"),
+        "statistic": float("nan"),
         "p_value": float("nan"),
         "effect": float("nan"),
         "decision": "?",
@@ -154,6 +155,8 @@ def run_wilcoxon(
         result["error"] = str(exc)
         return result
 
+    # W = min(W+, W-): the smaller of the two signed-rank sums (two-sided test, zero differences dropped).
+    result["statistic"] = _float_or_nan(_stat)
     result["p_value"] = p_value
     if not math.isfinite(p_value):
         result["error"] = "Wilcoxon returned non-finite p-value."
@@ -195,10 +198,15 @@ def run_friedman(
         "available": bool(SCIPY_STATS_AVAILABLE),
         "n_blocks": n_blocks,
         "n_algorithms": n_algorithms,
+        "statistic": float("nan"),
+        "df": max(0, n_algorithms - 1),
         "p_value": float("nan"),
         "kendall_w": float("nan"),
         "avg_ranks": [],
         "decisions": [],
+        "control_index": -1,
+        "posthoc": [],
+        "posthoc_method": "",
         "error": "",
     }
 
@@ -236,22 +244,43 @@ def run_friedman(
         result["decisions"] = ["="] * n_algorithms
         return result
 
+    result["statistic"] = _float_or_nan(_stat)
     result["p_value"] = p_value
     if not math.isfinite(p_value) or p_value >= float(alpha):
         result["decisions"] = ["="] * n_algorithms
         return result
 
-    best_rank = float(np.min(avg_ranks))
-    worst_rank = float(np.max(avg_ranks))
-    decisions: list[str] = []
-    for rank in avg_ranks:
-        if math.isclose(float(rank), best_rank, rel_tol=1e-12, abs_tol=1e-12):
-            decisions.append("+")
-        elif math.isclose(float(rank), worst_rank, rel_tol=1e-12, abs_tol=1e-12):
-            decisions.append("-")
-        else:
-            decisions.append("=")
+    # Post-hoc: the algorithm with the best average rank is the control; every other algorithm is compared with it
+    # by a Wilcoxon signed-rank test over the blocks, with Holm's step-down correction over the family.
+    #   "-"  significantly worse than the control;
+    #   "="  not distinguishable from the control;
+    #   "+"  the control, when at least one algorithm is significantly worse than it.
+    from core.analysis.stat_tests_advanced import holm_bonferroni_correction
+
+    control = int(np.argmin(avg_ranks))
+    others = [i for i in range(n_algorithms) if i != control]
+    raw: list[float] = []
+    for i in others:
+        try:
+            diff = data[:, i] - data[:, control]
+            p_i = 1.0 if not np.any(diff != 0.0) else _float_or_nan(_scipy_wilcoxon(data[:, i], data[:, control]).pvalue)
+        except Exception:  # noqa: BLE001
+            p_i = float("nan")
+        raw.append(p_i if math.isfinite(p_i) else 1.0)
+    corrected = holm_bonferroni_correction(raw, alpha=float(alpha))
+    decisions = ["="] * n_algorithms
+    posthoc: list[dict[str, Any]] = []
+    for i, p_raw, (p_holm, significant) in zip(others, raw, corrected):
+        if significant:
+            decisions[i] = "-"
+        posthoc.append({"algorithm_index": int(i), "p_value": float(p_raw), "p_value_holm": float(p_holm),
+                        "significant": bool(significant)})
+    if any(d == "-" for d in decisions):
+        decisions[control] = "+"
     result["decisions"] = decisions
+    result["control_index"] = control
+    result["posthoc"] = posthoc
+    result["posthoc_method"] = "Wilcoxon signed-rank vs best-ranked algorithm, Holm correction"
     return result
 
 
@@ -381,65 +410,260 @@ def export_latex_statistical_table(
     return "\n".join(latex_lines)
 
 
-def analyze_directory_and_export_latex(results_dir: str, export_latex: bool = True) -> str:
-    """Scans a directory of sidecar JSON metadata files and computes summary stats and LaTeX table."""
+HIGHER_IS_BETTER_METRICS = frozenset({"hv", "hv_fast", "hypervolume", "nhv"})
+
+
+def _instance_label(problem: str, n_obj: Any) -> str:
+    try:
+        return f"{problem} (M={int(n_obj)})"
+    except (TypeError, ValueError):
+        return str(problem)
+
+
+def load_campaign_samples(results_dir: str, metric: str = "igd_plus") -> dict[str, dict[str, dict[int, float]]]:
+    """Read run sidecars (``meta_*.json``, searched recursively) into ``{instance: {algorithm: {seed: value}}}``.
+
+    An instance is a problem at a given number of objectives. Runs without a finite value of ``metric`` are skipped.
+    """
     import json
     from pathlib import Path
 
-    dir_path = Path(results_dir)
-    if not dir_path.exists():
+    samples: dict[str, dict[str, dict[int, float]]] = {}
+    for meta_file in sorted(Path(results_dir).rglob("meta_*.json")):
+        try:
+            with open(meta_file, "r", encoding="utf-8") as handle:
+                record = json.load(handle)
+            value = float(record.get("metrics", {}).get(metric, float("nan")))
+            seed = int(record.get("seed", record.get("run_index", 0)))
+        except Exception:  # noqa: BLE001
+            continue
+        if not math.isfinite(value):
+            continue
+        instance = _instance_label(str(record.get("problem_name", "Unknown")), record.get("n_obj"))
+        algorithm = str(record.get("algorithm_name", "Unknown"))
+        samples.setdefault(instance, {}).setdefault(algorithm, {})[seed] = value
+    return samples
+
+
+def analyze_campaign(
+    results_dir: str,
+    *,
+    metric: str = "igd_plus",
+    reference: str | None = None,
+    alpha: float = 0.05,
+    higher_better: bool | None = None,
+) -> dict[str, Any]:
+    """Full non-parametric analysis of a campaign directory.
+
+    Per instance, every algorithm is compared with the ``reference`` algorithm by a Wilcoxon signed-rank test on
+    the runs that share a seed, the p-values of the instance are Holm-Bonferroni corrected, and the Vargha-Delaney
+    A12 effect size is reported (probability that the algorithm's value exceeds the reference's). Decisions:
+    ``+`` significantly better than the reference, ``-`` significantly worse, ``=`` no significant difference.
+    Across instances, the mean values feed a Friedman test with average ranks and Kendall's W, and the decisions
+    are tallied into win/tie/loss counts.
+    """
+    from core.analysis.stat_tests_advanced import holm_bonferroni_correction, vargha_delaney_a12
+
+    if higher_better is None:
+        higher_better = metric.lower() in HIGHER_IS_BETTER_METRICS
+    samples = load_campaign_samples(results_dir, metric)
+    algorithms = sorted({algo for per_algo in samples.values() for algo in per_algo})
+    report: dict[str, Any] = {
+        "metric": metric,
+        "higher_better": bool(higher_better),
+        "alpha": float(alpha),
+        "algorithms": algorithms,
+        "reference": None,
+        "instances": [],
+        "win_tie_loss": {},
+        "friedman": {},
+    }
+    if not algorithms:
+        report["error"] = f"No run sidecar with a finite '{metric}' value was found in {results_dir}."
+        return report
+
+    if reference is None or reference not in algorithms:
+        if reference is not None:
+            report["warning"] = f"Reference '{reference}' not found; using '{algorithms[0]}'."
+        reference = algorithms[0]
+    report["reference"] = reference
+    tallies = {algo: {"win": 0, "tie": 0, "loss": 0} for algo in algorithms if algo != reference}
+
+    mean_blocks: list[list[float]] = []
+    for instance in sorted(samples):
+        per_algo = samples[instance]
+        row: dict[str, Any] = {"instance": instance, "algorithms": {}}
+        ref_runs = per_algo.get(reference, {})
+        pending: list[tuple[str, float]] = []
+        for algo in algorithms:
+            runs = per_algo.get(algo, {})
+            values = [runs[seed] for seed in sorted(runs)]
+            mean, std = _mean_std(values)
+            cell: dict[str, Any] = {"n": len(values), "mean": mean, "std": std,
+                                    "median": float(np.median(values)) if values else float("nan")}
+            if algo != reference and runs and ref_runs:
+                common = sorted(set(runs) & set(ref_runs))
+                test = run_wilcoxon([runs[s] for s in common], [ref_runs[s] for s in common],
+                                    alpha=alpha, higher_better=bool(higher_better))
+                a12, magnitude = vargha_delaney_a12(np.asarray(values), np.asarray(list(ref_runs.values())))
+                cell.update({
+                    "n_paired": len(common),
+                    "wilcoxon_statistic": test["statistic"],
+                    "p_value": test["p_value"],
+                    "rank_biserial": test["effect"],
+                    "a12": float(a12),
+                    "a12_magnitude": magnitude,
+                    "raw_decision": test["decision"],
+                    "error": test["error"],
+                })
+                pending.append((algo, test["p_value"]))
+            row["algorithms"][algo] = cell
+
+        corrected = holm_bonferroni_correction([p for _, p in pending], alpha=alpha)
+        for (algo, _), (p_holm, significant) in zip(pending, corrected):
+            cell = row["algorithms"][algo]
+            cell["p_value_holm"] = float(p_holm)
+            decision = cell["raw_decision"] if significant and cell["raw_decision"] in {"+", "-"} else "="
+            cell["decision"] = decision
+            tallies[algo]["win" if decision == "+" else "loss" if decision == "-" else "tie"] += 1
+
+        means = [row["algorithms"][algo]["mean"] for algo in algorithms]
+        finite = [m for m in means if math.isfinite(m)]
+        if finite:
+            best = max(finite) if higher_better else min(finite)
+            row["best"] = [algo for algo, m in zip(algorithms, means)
+                           if math.isfinite(m) and math.isclose(m, best, rel_tol=1e-12, abs_tol=1e-15)]
+        if len(finite) == len(algorithms):
+            mean_blocks.append(means)
+        report["instances"].append(row)
+
+    report["win_tie_loss"] = tallies
+    friedman = run_friedman(mean_blocks, alpha=alpha, higher_better=bool(higher_better)) if len(algorithms) >= 3 \
+        else {"error": "Friedman requires at least 3 algorithms.", "avg_ranks": []}
+    report["friedman"] = {
+        "n_blocks": len(mean_blocks),
+        "statistic": friedman.get("statistic", float("nan")),
+        "df": friedman.get("df", max(0, len(algorithms) - 1)),
+        "p_value": friedman.get("p_value", float("nan")),
+        "kendall_w": friedman.get("kendall_w", float("nan")),
+        "average_ranks": dict(zip(algorithms, friedman.get("avg_ranks", []))),
+        "error": friedman.get("error", ""),
+    }
+    return report
+
+
+def _latex_escape(text: str) -> str:
+    return str(text).replace("\\", r"\textbackslash{}").replace("_", r"\_").replace("&", r"\&").replace("%", r"\%")
+
+
+def campaign_latex_table(
+    report: dict[str, Any],
+    caption: str | None = None,
+    label: str = "tab:campaign_statistics",
+) -> str:
+    """Booktabs table of a campaign report: mean and standard deviation per instance and algorithm, best mean in
+    bold, Holm-corrected Wilcoxon decision against the reference (+, $\\approx$, $-$), then win/tie/loss counts,
+    average Friedman ranks and the omnibus statistics."""
+    algorithms: list[str] = list(report.get("algorithms", []))
+    reference = report.get("reference")
+    metric = _latex_escape(str(report.get("metric", "metric")))
+    symbol = {"+": "$+$", "-": "$-$", "=": r"$\approx$"}
+    if caption is None:
+        direction = "higher" if report.get("higher_better") else "lower"
+        caption = (f"Mean and standard deviation of {metric} ({direction} is better). Symbols give the "
+                   f"Holm-corrected Wilcoxon signed-rank decision against {_latex_escape(str(reference))} "
+                   f"at $\\alpha={float(report.get('alpha', 0.05)):g}$.")
+
+    lines = [
+        r"\begin{table*}[t]",
+        r"\centering\small",
+        f"\\caption{{{caption}}}",
+        f"\\label{{{label}}}",
+        "\\begin{tabular}{l" + "c" * len(algorithms) + "}",
+        r"\toprule",
+        "Instance & " + " & ".join(
+            _latex_escape(a) + (" (ref.)" if a == reference else "") for a in algorithms) + r" \\",
+        r"\midrule",
+    ]
+    for row in report.get("instances", []):
+        cells = []
+        for algo in algorithms:
+            cell = row["algorithms"].get(algo, {})
+            mean, std = cell.get("mean", float("nan")), cell.get("std", float("nan"))
+            if not math.isfinite(float(mean)):
+                cells.append("--")
+                continue
+            text = f"{mean:.4e} $\\pm$ {std:.2e}"
+            if algo in row.get("best", []):
+                text = r"\textbf{" + text + "}"
+            if algo != reference and "decision" in cell:
+                text += " " + symbol.get(cell["decision"], "")
+            cells.append(text)
+        lines.append(_latex_escape(row["instance"]) + " & " + " & ".join(cells) + r" \\")
+    lines.append(r"\midrule")
+
+    wtl = report.get("win_tie_loss", {})
+    lines.append("$+/\\approx/-$ & " + " & ".join(
+        "--" if algo == reference or algo not in wtl
+        else f"{wtl[algo]['win']}/{wtl[algo]['tie']}/{wtl[algo]['loss']}" for algo in algorithms) + r" \\")
+    friedman = report.get("friedman", {})
+    ranks = friedman.get("average_ranks", {})
+    if ranks:
+        best_rank = min(ranks.values())
+        lines.append("Average rank & " + " & ".join(
+            (r"\textbf{" + f"{ranks[a]:.2f}" + "}") if math.isclose(ranks[a], best_rank) else f"{ranks[a]:.2f}"
+            for a in algorithms) + r" \\")
+    stat, p_value, w = (friedman.get(k, float("nan")) for k in ("statistic", "p_value", "kendall_w"))
+    if all(math.isfinite(float(v)) for v in (stat, p_value, w)):
+        lines.append(
+            f"\\multicolumn{{{len(algorithms) + 1}}}{{l}}{{\\footnotesize Friedman $\\chi^2_F = {stat:.2f}$ "
+            f"(df $= {int(friedman.get('df', 0))}$, $p = {p_value:.4g}$) over {int(friedman.get('n_blocks', 0))} "
+            f"instances; Kendall's $W = {w:.3f}$.}} \\\\")
+    lines.extend([r"\bottomrule", r"\end{tabular}", r"\end{table*}"])
+    return "\n".join(lines)
+
+
+def analyze_directory_and_export_latex(
+    results_dir: str,
+    export_latex: bool | str = True,
+    metric: str = "igd_plus",
+    reference: str | None = None,
+    alpha: float = 0.05,
+) -> str:
+    """Run :func:`analyze_campaign` on a directory of run sidecars and return the LaTeX table.
+
+    ``export_latex`` may be a file path: the table is then written there (and a JSON report next to it) instead of
+    being printed.
+    """
+    import json
+    from pathlib import Path
+
+    if not Path(results_dir).exists():
         print(f"[!] Directory '{results_dir}' does not exist.")
         return ""
-
-    meta_files = list(dir_path.glob("meta_*.json"))
-    if not meta_files:
-        print(f"[!] No sidecar metadata files (meta_*.json) found in {results_dir}.")
+    report = analyze_campaign(results_dir, metric=metric, reference=reference, alpha=alpha)
+    if report.get("error"):
+        print(f"[!] {report['error']}")
         return ""
 
-    # Group by algorithm and metric
-    data_by_algo: dict[str, dict[str, list[float]]] = {}
-    for mf in meta_files:
-        try:
-            with open(mf, "r", encoding="utf-8") as f:
-                d = json.load(f)
-                algo = d.get("algorithm_name", "Unknown")
-                metrics = d.get("metrics", {})
-                if algo not in data_by_algo:
-                    data_by_algo[algo] = {}
-                for m_name, m_val in metrics.items():
-                    if m_name not in data_by_algo[algo]:
-                        data_by_algo[algo][m_name] = []
-                    data_by_algo[algo][m_name].append(float(m_val))
-        except Exception:
-            continue
+    print(f"[*] {metric}: {len(report['instances'])} instance(s), {len(report['algorithms'])} algorithm(s), "
+          f"reference = {report['reference']}")
+    for algo, tally in report["win_tie_loss"].items():
+        print(f"    {algo} vs {report['reference']}: +{tally['win']} / ={tally['tie']} / -{tally['loss']}")
+    friedman = report["friedman"]
+    if friedman.get("error"):
+        print(f"    Friedman: {friedman['error']}")
+    else:
+        print(f"    Friedman chi2 = {friedman['statistic']:.4f} (df = {friedman['df']}), "
+              f"p = {friedman['p_value']:.4g}, Kendall's W = {friedman['kendall_w']:.4f}")
 
-    # Build summary rows for the primary metric
-    primary_metric = "igd_plus"
-    rows = []
-    for algo, m_dict in sorted(data_by_algo.items()):
-        vals = m_dict.get(primary_metric, [])
-        if vals:
-            mean, std = _mean_std(vals)
-            rows.append({
-                "algorithm": algo,
-                "n": len(vals),
-                "mean": mean,
-                "std": std,
-                "p_value": float("nan"),
-                "effect": float("nan"),
-                "decision": "=",
-                "mean_std_text": f"{mean:.4e} +- {std:.2e}",
-                "p_value_text": "--",
-                "effect_text": "--",
-            })
-
-    table_data = {
-        "method": "Wilcoxon & Descriptive Synthesis",
-        "metric": primary_metric,
-        "rows": rows,
-    }
-
-    latex_table = export_latex_statistical_table(table_data)
-    print(latex_table)
+    latex_table = campaign_latex_table(report)
+    if isinstance(export_latex, str) and export_latex.strip():
+        out_path = Path(export_latex)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(latex_table + "\n", encoding="utf-8")
+        out_path.with_suffix(".json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print(f"[+] LaTeX table written to {out_path} (report: {out_path.with_suffix('.json')})")
+    elif export_latex:
+        print(latex_table)
     return latex_table
-

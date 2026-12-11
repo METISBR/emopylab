@@ -44,6 +44,9 @@ class OptimizationResult:
     success: bool = True
     error_message: Optional[str] = None
     sidecar_metadata: dict[str, Any] = field(default_factory=dict)
+    n_eval: int = -1          # function evaluations actually spent (-1 when the solver does not expose them)
+    n_var: int = -1
+    n_obj: int = -1
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -192,6 +195,8 @@ def _resolve_algorithm_instance(algorithm_name: str, pop_size: int = 100, **kwar
         except Exception:
             pass
     # 2. Try exact match or normalized match in algorithms/ directory
+    # Published names of solvers whose catalog entry is shorter than the name of their class.
+    name_clean = {"SMSEMOA": "SMS", "DNVMAOEA": "DNVMAOA"}.get(name_clean, name_clean)
     root_dir = Path(__file__).resolve().parent.parent.parent
     algo_dir = root_dir / "algorithms"
     for sub in algo_dir.iterdir():
@@ -202,18 +207,36 @@ def _resolve_algorithm_instance(algorithm_name: str, pop_size: int = 100, **kwar
                 if main_file.exists():
                     mod_name = f"algorithms.{sub.name}.{sub.name}"
                     mod = importlib.import_module(mod_name)
-                    for attr in dir(mod):
-                        cls = getattr(mod, attr)
-                        if inspect.isclass(cls) and cls.__name__.upper().replace("_", "").replace("-", "") == name_clean:
-                            try:
-                                sig = inspect.signature(cls.__init__)
-                                inst_kwargs: dict[str, Any] = {}
-                                if "pop_size" in sig.parameters:
-                                    inst_kwargs["pop_size"] = pop_size
-                                inst_kwargs.update(kwargs)
-                                return cls(**inst_kwargs)
-                            except Exception:
-                                return cls()
+                    classes = [c for c in vars(mod).values() if inspect.isclass(c)]
+                    named = [c for c in classes
+                             if c.__name__.upper().replace("_", "").replace("-", "") == name_clean]
+                    if not named:
+                        # The package name is the catalog entry; its solver class may carry the full published
+                        # name (``sms`` -> ``SMSEMOA``). Take the solver class the module itself defines.
+                        from core.algorithm import Algorithm as _AlgorithmBase
+
+                        named = [c for c in classes
+                                 if c.__module__ == mod.__name__ and issubclass(c, _AlgorithmBase)]
+                        if len(named) != 1:
+                            named = []
+                    for cls in named[:1]:
+                        try:
+                            sig = inspect.signature(cls.__init__)
+                            inst_kwargs: dict[str, Any] = {}
+                            if "pop_size" in sig.parameters:
+                                inst_kwargs["pop_size"] = pop_size
+                            inst_kwargs.update(kwargs)
+                            ref_param = sig.parameters.get("ref_dirs")
+                            if (ref_param is not None and ref_param.default is inspect.Parameter.empty
+                                    and inst_kwargs.get("ref_dirs") is None):
+                                # Solvers that cannot run without reference directions get the default design.
+                                from util.ref_dirs import get_reference_directions
+
+                                inst_kwargs["ref_dirs"] = get_reference_directions(
+                                    "mud", n_obj=int(kwargs.get("n_obj", 3)), n_points=pop_size)
+                            return cls(**inst_kwargs)
+                        except Exception:
+                            return cls()
 
     raise ValueError(f"Algorithm '{algorithm_name}' could not be resolved.")
 
@@ -248,6 +271,7 @@ def run_single_optimization(
         OptimizationResult dataclass containing non-dominated solutions and metrics.
     """
     t_start = time.perf_counter()
+    n_eval_spent = -1
     from core.execution.reproducibility import seed_all_hardware_backends
     seed_all_hardware_backends(seed)
     try:
@@ -301,6 +325,12 @@ def run_single_optimization(
             )
             F_res = res.F if res.F is not None else np.empty((0, problem.n_obj))
             X_res = res.X if res.X is not None else np.empty((0, problem.n_var))
+            try:
+                n_eval_spent = int(res.algorithm.evaluator.n_eval)
+                n_gen = int(getattr(res.algorithm, "n_gen", n_gen) or n_gen)
+                pop_size = int(len(res.algorithm.pop)) if getattr(res.algorithm, "pop", None) is not None else pop_size
+            except Exception:  # noqa: BLE001
+                pass
         t_elapsed = time.perf_counter() - t_start
         # Evaluate quality indicators
         pf_true = None
@@ -326,6 +356,9 @@ def run_single_optimization(
             metrics=metrics_computed,
             runtime_seconds=t_elapsed,
             success=True,
+            n_eval=n_eval_spent,
+            n_var=int(getattr(problem, "n_var", -1) or -1),
+            n_obj=int(getattr(problem, "n_obj", -1) or -1),
         )
 
     except Exception as exc:

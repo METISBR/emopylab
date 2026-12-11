@@ -1,9 +1,9 @@
-"""LLM-related modules.
+"""Language-model modules of the offline problem-formulation assistant.
 
-Re-exports the local-LLM client (``LocalLLMClient``) used by every
-algorithm in EmoPyLab that integrates a language-model meta-controller
-(MaACO, LARC-NSGA3, etc.).  The client auto-detects Apple Silicon and
-defaults to the mlx-lm runtime serving ``Qwen2.5-0.5B-Instruct-4bit``.
+Re-exports the local client (``LocalLLMClient``) used by ``core.llm.formulation``
+to translate natural-language problem descriptions into vectorized problem
+classes.  The client auto-detects Apple Silicon and defaults to the mlx-lm
+runtime serving ``Qwen2.5-0.5B-Instruct-4bit``.  No solver imports this package.
 """
 
 from .local_llm import (

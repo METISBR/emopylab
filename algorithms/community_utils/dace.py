@@ -67,11 +67,16 @@ class DaceModel:
         Sn, Yn = (S - mS) / sS, (Y - mY) / sY
         ij = np.array([(k, l) for k in range(m - 1) for l in range(k + 1, m)], dtype=int).reshape(-1, 2)
         D = Sn[ij[:, 0]] - Sn[ij[:, 1]] if len(ij) else np.zeros((0, n))
-        if len(D) and np.min(np.sum(np.abs(D), axis=1)) == 0:
-            raise ValueError("Multiple design sites are not allowed")
+        # Duplicate design sites are allowed (PlatEMO comments this check out in every dacefit variant);
+        # the correlation matrix below handles the resulting singularity.
         F = _regr(regr, Sn)
         if F.shape[1] > m:
-            raise ValueError("least squares problem is underdetermined")
+            # Underdetermined regression: degrade to regpoly0 (constant trend, 1 coefficient) instead of
+            # raising. PlatEMO's dacefit.m errors here, but its callers accumulate the evaluation history
+            # (e.g. ParEGO.m line 61) so m grows; emopylab callers fit on the current population only.
+            regr = "regpoly0"
+            self.regr_kind = regr
+            F = _regr(regr, Sn)
         self._par = dict(y=Yn, F=F, D=D, ij=ij, m=m)
         theta0 = np.atleast_1d(np.asarray(theta0, dtype=float))
         if lob is None:

@@ -836,7 +836,7 @@ def _metric_Task1_HV(front: np.ndarray, context: dict[str, Any]) -> float:
         return float("nan")
     pop_obj = _subset_task_population(context, task_id=1)
     if pop_obj.size == 0:
-        return 0.0
+        return float("nan")
     return _community_hv(pop_obj, optimum, context)
 
 
@@ -861,7 +861,7 @@ def _metric_Task2_HV(front: np.ndarray, context: dict[str, Any]) -> float:
         return float("nan")
     pop_obj = _subset_task_population(context, task_id=2)
     if pop_obj.size == 0:
-        return 0.0
+        return float("nan")
     return _community_hv(pop_obj, optimum, context)
 
 

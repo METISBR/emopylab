@@ -360,7 +360,7 @@ class EmoPyLabStartupSplash:
     Displays an elegant dark glassmorphic startup dialog with live milestones:
       1. Initializing Tensor Runtime & Hardware Acceleration (CUDA, MLX, SIMD)
       2. Loading Local AI Engine (SmolLM2-360M GGUF)
-      3. Registering 298+ Metaheuristics & Analytical Suites
+      3. Registering 303 Catalog Entries & Analytical Suites
       4. Scientific Workspace Ready
     """
 
@@ -601,7 +601,7 @@ class EmoPyLabStartupSplash:
         milestones = [
             ("Initializing Tensor Runtime & Hardware Acceleration...", "Detecting PyTorch CUDA/MPS, JAX, Apple MLX, and CPU SIMD"),
             ("Loading Local AI Engine (SmolLM2-360M GGUF)...", "Initializing offline AI model from models/ directory"),
-            ("Registering 298+ Metaheuristics & Analytical Suites...", "Registering multi-objective metaheuristics and benchmark suites"),
+            ("Registering 303 Catalog Entries & Analytical Suites...", "Registering multi-objective metaheuristics and benchmark suites"),
             ("Workspace Ready.", "Scientific Workspace Initialized"),
         ]
         idx = max(0, min(step - 1, len(milestones) - 1))
@@ -671,8 +671,8 @@ def show_startup_splash(
     )
     splash.update_progress(
         75,
-        "Registering 298+ Metaheuristics & Analytical Suites...",
-        "298+ multi-objective metaheuristics and analytical suites loaded",
+        "Registering 303 Catalog Entries & Analytical Suites...",
+        "303 catalog entries and analytical suites loaded",
         step_text="Phase 3/4",
     )
     decision = splash.choose_local_ai()

@@ -48,8 +48,15 @@ class _Line:
 
     def __init__(self, start, end, arc, D, fmin, fmax, w):
         self.start = start
+        self.fmin = np.asarray(fmin, float).reshape(-1)
         d = end - start
-        self.direct = d / np.sqrt((d ** 2).sum())
+        norm = np.sqrt((d ** 2).sum())
+        if norm < 1e-12:
+            # Degenerate pair (start == end): use a fixed unit direction so the line is well defined
+            # and the run stays seed-reproducible (never touch the global numpy RNG here).
+            self.direct = np.eye(D)[0]
+        else:
+            self.direct = d / norm
         self.ub, self.lb = _boundary(self.start, self.direct)
         X, F = arc[:, :D], arc[:, D:]
         with np.errstate(all="ignore"):
@@ -68,10 +75,17 @@ class _Line:
         u = np.unique(np.round(tx, 12), return_index=True)[1]
         tx, ty = tx[u], ty[u]
         self.train_dec = tx
-        self.model = DaceModel(tx[:, None], ty, "regpoly0", np.array([len(tx) ** -1.0]))
+        if len(tx) == 0 or not np.all(np.isfinite(tx)):
+            # Degenerate selection (e.g., all perp/alpha NaN): fall back to constant fmin prediction
+            self.model = None
+        else:
+            self.model = DaceModel(tx[:, None], ty, "regpoly0", np.array([max(len(tx), 1) ** -1.0]))
 
     def predict(self, t):
-        y, v = self.model.predict(np.asarray(t, float)[:, None], mse=True)
+        t = np.asarray(t, float).reshape(-1)
+        if self.model is None:
+            return np.full((len(t), 1), float(np.asarray(self.fmin).reshape(-1)[0])), np.zeros((len(t), 1))
+        y, v = self.model.predict(t[:, None], mse=True)
         return y, v
 
 
@@ -204,7 +218,8 @@ class MOL2SMEA(LoopAlgorithm):
         new = []
         for k, l in enumerate(lines):
             th = 0.07 * (l.ub - l.lb) * n
-            md = np.abs(X[:, [k]] - l.train_dec[None]).min(1)
+            md = (np.abs(X[:, [k]] - l.train_dec[None]).min(1)
+                  if len(l.train_dec) > 0 else np.full(len(X), np.inf))
             rem = md >= th
             rd, rf, rs = X[rem, k], F[rem, k], -V[rem, k]
             if rem.sum() > 2:

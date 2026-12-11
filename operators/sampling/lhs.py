@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any, Optional
 import numpy as np
 
+from core.operator import fallback_rng
 from core.sampling import Sampling
 from util import default_random_state
 
@@ -83,7 +84,7 @@ class LatinHypercubeSampling(Sampling):
         elif self.seed is not None:
             rng = np.random.default_rng(int(self.seed))
         else:
-            rng = np.random.default_rng()
+            rng = fallback_rng()
 
         X = None
         if _HAS_SCIPY_QMC:

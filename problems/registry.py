@@ -28,6 +28,7 @@ def list_problem_names() -> list[str]:
     names.update(f"maf{i}" for i in range(1, 16))
     names.update(f"imop{i}" for i in range(1, 9))
     names.update(f"uf{i}" for i in range(1, 11))
+    names.update(["weldedbeam", "weldedbeam4obj", "cdtlz2"])
     return sorted(names)
 
 
@@ -129,8 +130,20 @@ def get_problem(name: str, *args: Any, **kwargs: Any) -> Problem:
         except Exception:
             pass
 
+    # 8. Constrained real-world benchmarks
+    if "welded" in key or "beam" in key or "constrained" in key or key.startswith("cdtlz"):
+        try:
+            import problems.constrained as constr_mod
+            for attr in dir(constr_mod):
+                if attr.lower() == key:
+                    target = getattr(constr_mod, attr)
+                    if isinstance(target, type) and issubclass(target, Problem):
+                        return target(*args, **kwargs)
+        except Exception:
+            pass
+
     # Generic search across all problem submodules
-    for sub in ["problems.many", "problems.multi", "problems.single"]:
+    for sub in ["problems.many", "problems.multi", "problems.single", "problems.constrained"]:
         try:
             sub_pkg = importlib.import_module(sub)
             if hasattr(sub_pkg, "__all__"):

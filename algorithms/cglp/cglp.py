@@ -165,6 +165,9 @@ class CGLP(LoopAlgorithm):
         self.his_pareto[T] = X[idx][np.argsort(-cd, kind="stable")]
 
     def _initialize_infill(self):
+        # Never let init consume the entire FE budget: clamp fe_init to half the total so the second
+        # _rmmeda call and the subsequent main-loop generations still have room to run.
+        self.fe_init = max(self.N, min(self.fe_init, self.max_FE // 2))
         self.his_F, self.his_X, self.his_pareto = {}, {}, {}
         self.T, self.tipe = 1, 0
         self.all_pop = None

@@ -90,6 +90,12 @@ def averaged_hausdorff_distance(F: np.ndarray, PF: np.ndarray, p: float = 1.0) -
     return float(max(gd, igd)), gd, igd
 
 
+#: Exact hypervolume is used up to this number of objectives; Fast-MC is the default above it.
+HV_EXACT_MAX_OBJECTIVES = 5
+#: Largest non-dominated set evaluated exactly for M in {4, 5} (pure-NumPy WFG: roughly one second at the limit).
+HV_EXACT_MAX_POINTS = {4: 400, 5: 100}
+
+
 def hypervolume(F: np.ndarray,
                 PF: Optional[np.ndarray] = None,
                 ref_point: Optional[Sequence[float] | np.ndarray] = None,
@@ -97,12 +103,18 @@ def hypervolume(F: np.ndarray,
                 sample_num: int = 10_000,
                 seed: int = 1,
                 context: Optional[Mapping[str, Any]] = None) -> float:
-    """Calculate Hypervolume using an adaptive Hybrid Dispatcher.
+    """Hypervolume with the dimension-aware dispatch policy of EmoPyLab.
 
-    Scientific Principle:
-    - For M <= 3 (e.g. ZDT, bi/tri-objective DTLZ/WFG): Exact HV is O(N log N) (< 0.1 ms).
-    - For M >= 4 (Many-Objective, e.g. MaF, DTLZ 5-15D): Exact HV is #P-Hard (O(N^(M/2))).
-      Utilizes Fast Monte Carlo with Dynamic Sample Pruning (scientific benchmark standard).
+    When the true Pareto front ``PF`` is given, objectives are first normalized by its range (reference point
+    1.1 x the nadir, mapped to the unit point), so the value lies in [0, 1] and is comparable across problems for
+    every number of objectives. Then:
+
+    - M <= 5: exact computation (sweep for M <= 3, WFG recursion for M in {4, 5}), as long as the non-dominated
+      set has at most ``HV_EXACT_MAX_POINTS[M]`` points, which keeps a call around one second;
+    - M >= 6, or larger fronts: Fast-MC, the scrambled-Sobol quasi-Monte Carlo estimator, with ``sample_num``
+      points (10^4 for online tracking, 10^5 for reported results).
+
+    ``context["hv_mode"]`` overrides the policy: ``"exact"`` (always exact, any M) or ``"mc"`` (always Fast-MC).
     """
     F = _as_2d_float(F)
     if F.size == 0:
@@ -130,34 +142,46 @@ def hypervolume(F: np.ndarray,
         else:
             canonical_ref = np.max(norm_F, axis=0) * 1.1
 
-    # Step 2: Exact HV calculation for M <= 3
-    if M <= 3 and _NativeHV is not None:
-        try:
-            valid_idx = np.all(norm_F <= canonical_ref, axis=1)
-            if not np.any(valid_idx):
-                return 0.0
-            hv_calc = _NativeHV(ref_point=canonical_ref)
-            return float(hv_calc(norm_F[valid_idx]))
-        except Exception:
-            pass
-    if PF_arr is not None and PF_arr.size > 0:
-        try:
-            from metrics.hv_fast_mc import HV_fast_MC
-            hv_ctx = dict(context or {})
-            hv_ctx.setdefault("hv_mc_samples", sample_num)
-            hv_ctx.setdefault("hv_seed", seed)
-            return float(HV_fast_MC(F, PF_arr, sample_num=sample_num, seed=seed, context=hv_ctx))
-        except Exception:
-            pass
+    # Step 2: exact or quasi-Monte Carlo, in the same (normalized or user-referenced) space for every M.
+    ctx = dict(context or {})
+    mode = str(ctx.get("hv_mode", "auto")).strip().lower()
+    valid_idx = np.all(norm_F <= canonical_ref, axis=1)
+    if not np.any(valid_idx):
+        return 0.0
+    points = norm_F[valid_idx]
 
-    # Fallback exact calculation
+    if mode not in {"mc", "fast_mc", "montecarlo"}:
+        use_exact = mode == "exact" or M <= 3
+        if not use_exact and M <= HV_EXACT_MAX_OBJECTIVES:
+            # Only the non-dominated points bound the dominated region; the exact cost depends on their number.
+            points = _non_dominated_front(points)
+            use_exact = points.shape[0] <= HV_EXACT_MAX_POINTS.get(M, 0)
+        if use_exact:
+            if M <= 3 and _NativeHV is not None:
+                try:
+                    return float(_NativeHV(ref_point=canonical_ref)(points))
+                except Exception:
+                    pass
+            try:
+                from util.hv import hypervolume as _exact_wfg
+                return float(_exact_wfg(points, canonical_ref))
+            except Exception:
+                pass
+
+    try:
+        from metrics.hv_fast_mc import _tensor_mc_core
+        lo = np.min(points, axis=0)
+        if np.any(canonical_ref < lo):
+            return 0.0
+        samples = int(ctx.get("hv_mc_samples", sample_num))
+        return float(_tensor_mc_core(points, lo, canonical_ref, sample_num=samples, seed=int(ctx.get("hv_seed", seed))))
+    except Exception:
+        pass
+
+    # Last resort: the native indicator
     if _NativeHV is not None:
         try:
-            valid_idx = np.all(norm_F <= canonical_ref, axis=1)
-            if not np.any(valid_idx):
-                return 0.0
-            hv_calc = _NativeHV(ref_point=canonical_ref)
-            return float(hv_calc(norm_F[valid_idx]))
+            return float(_NativeHV(ref_point=canonical_ref)(points))
         except Exception:
             pass
 
@@ -335,8 +359,18 @@ class MetricEvaluator:
                 return float("nan")
             p = float(ctx.get("p", 1.0))
             return averaged_hausdorff_distance(F, pf_arr, p=p)[0]
-        if normalized_name in {"HV", "HYPERVOLUME", "HVFASTMC"}:
+        if normalized_name in {"HVFAST", "HVFASTMC", "FASTMCHV"}:
+            # Fast-MC estimator on its own (online-tracking setting: 10^4 Sobol points unless overridden).
+            fast_ctx = dict(ctx)
+            fast_ctx["hv_mode"] = "mc"
             sample_num = int(ctx.get("hv_mc_samples", 10_000))
+            fast_ctx["hv_mc_samples"] = sample_num
+            seed = int(ctx.get("hv_seed", ctx.get("seed", 1)))
+            return hypervolume(F, PF=pf_arr, ref_point=ctx.get("ref_point"), sample_num=sample_num, seed=seed,
+                               context=fast_ctx)
+
+        if normalized_name in {"HV", "HYPERVOLUME"}:
+            sample_num = int(ctx.get("hv_mc_samples", 100_000))
             seed = int(ctx.get("hv_seed", ctx.get("seed", 1)))
             engine = ctx.get("hv_engine") or ctx.get("engine")
             ref = ctx.get("ref_point")

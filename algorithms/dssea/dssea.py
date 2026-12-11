@@ -116,6 +116,11 @@ class DSSEA(LoopAlgorithm):
 
     def _ga_offspring(self, pop, parents, op, nop):
         ga_off = ga(self.problem, decs(parents), rng=self.rng)
+        # `ga` truncates an odd parent count to `2*floor(n/2)` rows; pad by repeating the last row
+        # so the column assignment below never shapes-mismatches `off_dec`.
+        short = len(decs(parents)) - len(ga_off)
+        if short > 0:
+            ga_off = np.vstack([ga_off, np.repeat(ga_off[-1:], short, axis=0)])
         off_dec = decs(parents).copy()
         off_dec[:, op] = ga_off[:, op]
         off_dec = self._shuffle_nop(off_dec, pop, nop)

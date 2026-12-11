@@ -20,7 +20,12 @@ def default_random_state(func: Callable) -> Callable:
         if seed is None and len(args) > 0 and hasattr(args[0], "seed"):
             seed = getattr(args[0], "seed")
         if "random_state" not in kwargs or kwargs["random_state"] is None:
-            kwargs["random_state"] = np.random.default_rng(seed)
+            if seed is None:
+                from core.operator import fallback_rng
+
+                kwargs["random_state"] = fallback_rng()
+            else:
+                kwargs["random_state"] = np.random.default_rng(seed)
         return func(*args, **kwargs)
     return wrapper
 

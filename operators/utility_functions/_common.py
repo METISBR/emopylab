@@ -15,13 +15,14 @@ import math
 from typing import Any
 
 import numpy as np
+from core.operator import fallback_rng
 from core.population import Population
 from util.nds.non_dominated_sorting import NonDominatedSorting
 from operators.survival.rank_and_crowding.metrics import calc_crowding_distance
 
 
 def _rng(rng=None):
-    return rng if rng is not None else np.random.default_rng()
+    return rng if rng is not None else fallback_rng()
 
 
 def _is_solution_array(x: Any) -> bool:
@@ -151,6 +152,16 @@ def _problem_evaluation(problem: Any, *args) -> Any:
     if len(args) < 1:
         raise ValueError("At least decision variables X must be provided for problem evaluation.")
     X = np.asarray(args[0], dtype=float)
+    # Evaluation budget (set per generation by core.algorithm.Algorithm._arm_evaluation_cap): never evaluate past
+    # it. The caller receives only the offspring that fit; with nothing left it receives an empty population.
+    cap = getattr(problem, "fe_cap", None)
+    if cap is not None and X.ndim == 2 and len(X) > 0:
+        remaining = int(cap) - int(getattr(problem, "n_fe", 0))
+        if remaining < len(X):
+            problem.fe_cap_hit = True
+            X = X[: max(0, remaining)]
+            if len(X) == 0:
+                return Population.new("X", X)
     # Same value set as core.evaluator.Evaluator so the evaluator recognises these
     # individuals as already evaluated and never charges them twice.
     out = problem.evaluate(X, return_values_of=["F", "G", "H"], return_as_dictionary=True)

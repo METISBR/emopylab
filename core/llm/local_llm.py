@@ -2,10 +2,11 @@
 uses mlx-lm runtime when available, otherwise falls back to any
 OpenAI-compatible HTTP endpoint.
 
-This module is the single entry point that every LLM-integrated
-algorithm in EmoPyLab (MaACO, LARC-NSGA3, etc.) should use.  It
-exposes a uniform ``LocalLLMClient`` with a ``__call__(prompt)``
-interface so algorithms can stay backend-agnostic.
+This module is the single entry point of the offline problem-formulation
+assistant (``core.llm.formulation``).  It exposes a uniform
+``LocalLLMClient`` with a ``__call__(prompt)`` interface so the assistant
+stays backend-agnostic.  The client is not used by any solver: the language
+model translates problem descriptions and takes no part in the search.
 
 Usage
 -----
@@ -14,7 +15,7 @@ variant served by mlx-lm on Apple Silicon:
 
     from core.llm.local_llm import LocalLLMClient
     client = LocalLLMClient()
-    response = client("Return JSON with q=0.6 and xi=0.8")
+    response = client("Return JSON with n_var=30 and n_obj=2")
 
 Run ``python -m mlx_lm server --model mlx-community/Qwen2.5-0.5B-Instruct-4bit``
 to launch the local server (default port 8080).
@@ -37,16 +38,18 @@ application startup that waits for the local LLM to become responsive
 from __future__ import annotations
 
 import importlib.util as _importlib_util
+import inspect
 import json
 import logging
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Mapping, Optional
 
 
 logger = logging.getLogger(__name__)
@@ -335,6 +338,70 @@ def _post_chat_completion(url: str, payload: Dict[str, Any],
     return content, "success", ""
 
 
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", flags=re.DOTALL | re.IGNORECASE)
+_THINK_UNCLOSED_RE = re.compile(r"<think>.*$", flags=re.DOTALL | re.IGNORECASE)
+
+
+def _strip_thinking_and_fences(text: str) -> str:
+    """Strip ``<think>...</think>`` reasoning blocks and markdown code fences."""
+    content = str(text or "").strip()
+    if not content:
+        return ""
+    content = _THINK_BLOCK_RE.sub("", content)
+    content = _THINK_UNCLOSED_RE.sub("", content).strip()
+    if content.startswith("```"):
+        lines = [line for line in content.split("\n") if not line.startswith("```")]
+        content = "\n".join(lines).strip()
+    return content
+
+
+def _resolve_gguf_threads(requested: Optional[int]) -> int:
+    """Resolve CPU thread count for in-process GGUF without oversubscribing pooled workers."""
+    if requested is not None:
+        return max(1, int(requested))
+    for env_key in ("EMOPYLAB_LLM_THREADS", "OMP_NUM_THREADS"):
+        raw = os.environ.get(env_key)
+        if raw:
+            try:
+                return max(1, int(raw))
+            except ValueError:
+                pass
+    return max(1, min(8, os.cpu_count() or 8))
+
+
+def _load_inprocess_llama(gguf_path: Optional[Path], n_ctx: int, n_threads: int) -> Any:
+    """Validate and instantiate an in-process ``llama_cpp.Llama`` model."""
+    if not llama_cpp_python_available():
+        raise RuntimeError("in-process GGUF requires llama-cpp-python")
+    if gguf_path is None or not gguf_path.is_file() or gguf_path.stat().st_size <= 0:
+        raise FileNotFoundError(f"Local GGUF model not found: {gguf_path}")
+    with gguf_path.open("rb") as model_file:
+        if model_file.read(4) != b"GGUF":
+            raise ValueError(f"Invalid GGUF magic header: {gguf_path}")
+    from llama_cpp import Llama  # type: ignore[import-not-found]
+    return Llama(
+        model_path=str(gguf_path),
+        n_ctx=int(n_ctx),
+        n_threads=int(n_threads),
+        n_gpu_layers=-1,
+        verbose=False,
+    )
+
+
+def _filter_inprocess_kwargs(create_fn: Any, extra_body: Mapping[str, Any]) -> Dict[str, Any]:
+    """Keep only ``extra_body`` keys accepted by ``Llama.create_chat_completion``."""
+    if not extra_body:
+        return {}
+    try:
+        sig = inspect.signature(create_fn)
+    except (TypeError, ValueError):
+        return {k: v for k, v in extra_body.items() if k != "chat_template_kwargs"}
+    accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    if accepts_var_kw:
+        return dict(extra_body)
+    return {k: v for k, v in extra_body.items() if k in sig.parameters}
+
+
 def _extract_content(raw: str) -> str:
     """Extract the assistant content from either a JSON body or SSE stream."""
     if raw.startswith("data:"):
@@ -358,14 +425,11 @@ def _extract_content(raw: str) -> str:
     else:
         try:
             body = json.loads(raw)
-            content = body["choices"][0]["message"]["content"].strip()
-        except (json.JSONDecodeError, KeyError, IndexError):
+            msg = body["choices"][0]["message"]
+            content = str(msg.get("content") or "").strip()
+        except (json.JSONDecodeError, KeyError, IndexError, TypeError, AttributeError):
             return ""
-    # Strip markdown fences
-    if content.startswith("```"):
-        lines = [l for l in content.split("\n") if not l.startswith("```")]
-        content = "\n".join(lines).strip()
-    return content
+    return _strip_thinking_and_fences(content)
 
 
 # ---------------------------------------------------------------------------
@@ -386,9 +450,8 @@ class LocalLLMClient:
       3. **Any other reachable OpenAI-compatible HTTP server** as a final
          fallback (LM Studio, llama.cpp server, vLLM, etc.).
 
-    All algorithms that integrate LLMs (MaACO, LARC-NSGA3, future
-    meta-learning agents) should share a single ``LocalLLMClient``
-    instance to amortize connection setup.
+    Callers should share a single ``LocalLLMClient`` instance to amortize
+    connection setup.
     """
 
     def __init__(self,
@@ -405,24 +468,50 @@ class LocalLLMClient:
                  gguf_repo: str = DEFAULT_GGUF_REPO,
                  gguf_filename: str = DEFAULT_GGUF_FILE_PATTERN,
                  gguf_n_ctx: int = 512,
-                 gguf_n_threads: int = 8):
-        self.force_inprocess = bool(force_inprocess)
-        self.backend_info = {} if self.force_inprocess else auto_backend_status()
-        env_url = (
+                 gguf_n_threads: Optional[int] = None,
+                 extra_body: Optional[Dict[str, Any]] = None,
+                 enable_thinking: Optional[bool] = False):
+        from .splash import probe_openai_models
+
+        def _clean_url(raw: Optional[str]) -> Optional[str]:
+            if not raw:
+                return None
+            cleaned = str(raw).strip().rstrip("/")
+            if cleaned.endswith("/chat/completions"):
+                cleaned = cleaned[:-len("/chat/completions")].rstrip("/")
+            return cleaned or None
+
+        clean_base = _clean_url(base_url)
+        clean_env = _clean_url(
             os.environ.get("EMOPYLAB_LLM_URL")
             or os.environ.get("EMOPYLAB_LMSTUDIO_URL")
         )
-        target_url = str(base_url or env_url or self.backend_info.get("preferred_endpoint") or DEFAULT_BASE_URL)
-        from .splash import probe_openai_models
-        if not self.force_inprocess and not probe_openai_models(target_url, timeout=0.2).ready and self.backend_info.get("preferred_endpoint"):
+        operator_url = clean_base or clean_env
+        operator_http_ready = bool(
+            operator_url and probe_openai_models(operator_url, timeout=0.3).ready
+        )
+
+        # Operator-specified reachable HTTP endpoint (explicit base_url or EMOPYLAB_LLM_URL)
+        # takes precedence over force_inprocess so pooled/Slurm workers can share one llama-server.
+        self.force_inprocess = bool(force_inprocess) and not operator_http_ready
+        if operator_http_ready:
+            self.backend_info = {"preferred_endpoint": operator_url}
+        elif self.force_inprocess:
+            self.backend_info = {}
+        else:
+            self.backend_info = auto_backend_status()
+        target_url = str(operator_url or self.backend_info.get("preferred_endpoint") or DEFAULT_BASE_URL)
+        if (not self.force_inprocess and not operator_http_ready
+                and not probe_openai_models(target_url, timeout=0.2).ready
+                and self.backend_info.get("preferred_endpoint")):
             target_url = str(self.backend_info["preferred_endpoint"])
-        if target_url.endswith("/chat/completions"):
-            target_url = target_url[:-len("/chat/completions")]
-        self.base_url = target_url
+        self.base_url = _clean_url(target_url) or DEFAULT_BASE_URL
         self.model = str(model)
         self.timeout = float(timeout)
         self.temperature = float(max(0.0, min(temperature, 1.0)))
         self.max_tokens = int(max_tokens)
+        self.extra_body = dict(extra_body or {})
+        self.enable_thinking = enable_thinking
         self._resolved_model: Optional[str] = None
         self.call_count = 0
         self.last_call_status: Dict[str, Any] = {
@@ -435,56 +524,34 @@ class LocalLLMClient:
         self.gguf_repo = gguf_repo
         self.gguf_filename = gguf_filename
         self.gguf_n_ctx = int(gguf_n_ctx)
-        self.gguf_n_threads = int(gguf_n_threads)
+        self.gguf_n_threads = _resolve_gguf_threads(gguf_n_threads)
         self._inprocess: Any = None  # type: ignore[var-annotated]
 
         # Dynamic local model resolution from models/ directory
         target_model_id = model_path or model_name or os.environ.get("EMOPYLAB_LLM_MODEL")
         local_gguf_path = resolve_local_model_path(target_model_id)
         if self.force_inprocess:
-            if not llama_cpp_python_available():
-                raise RuntimeError("force_inprocess requires llama-cpp-python")
-            if not local_gguf_path.is_file():
-                raise FileNotFoundError(f"Local GGUF model not found: {local_gguf_path}")
-            with local_gguf_path.open("rb") as model_file:
-                if model_file.read(4) != b"GGUF":
-                    raise ValueError(f"Invalid GGUF magic header: {local_gguf_path}")
-            from llama_cpp import Llama  # type: ignore[import-not-found]
-            self._inprocess = Llama(
-                model_path=str(local_gguf_path),
-                n_ctx=self.gguf_n_ctx,
-                n_threads=self.gguf_n_threads,
-                n_gpu_layers=-1,
-                verbose=False,
+            self._inprocess = _load_inprocess_llama(
+                local_gguf_path, self.gguf_n_ctx, self.gguf_n_threads
             )
             self._resolved_model = str(local_gguf_path)
             return
 
-        # Prioritisation logic:
-        # When the caller did NOT supply an explicit base_url AND a matching
-        # local GGUF exists, load in-process (llama-cpp-python) instead of
-        # delegating to whatever HTTP server happens to be reachable.
-        # An explicit base_url always wins (operator intent).
-        _caller_supplied_url = base_url is not None
         _local_gguf_ready = (
             local_gguf_path is not None
             and local_gguf_path.is_file()
             and local_gguf_path.stat().st_size > 0
         )
         if (
-            not _caller_supplied_url
+            not operator_http_ready
+            and clean_base is None
             and _local_gguf_ready
             and use_inprocess_if_available
             and llama_cpp_python_available()
         ):
             try:
-                from llama_cpp import Llama  # type: ignore[import-not-found]
-                self._inprocess = Llama(
-                    model_path=str(local_gguf_path),
-                    n_ctx=self.gguf_n_ctx,
-                    n_threads=self.gguf_n_threads,
-                    n_gpu_layers=-1,
-                    verbose=False,
+                self._inprocess = _load_inprocess_llama(
+                    local_gguf_path, self.gguf_n_ctx, self.gguf_n_threads
                 )
                 logger.info("LocalLLMClient: in-process GGUF loaded from %s", local_gguf_path)
                 self._resolved_model = str(local_gguf_path)
@@ -494,19 +561,17 @@ class LocalLLMClient:
                     exc,
                 )
                 self._inprocess = None
-        elif use_inprocess_if_available and llama_cpp_python_available():
-            # Caller supplied explicit URL or no local GGUF: try HTTP first,
-            # fall back to in-process only when the server is unreachable.
+        elif (
+            not operator_http_ready
+            and use_inprocess_if_available
+            and llama_cpp_python_available()
+        ):
+            # Explicit URL unreachable: fall back to in-process only when local GGUF is ready.
             probe = probe_openai_models(self.base_url, timeout=0.3)
             if not probe.ready and _local_gguf_ready:
                 try:
-                    from llama_cpp import Llama  # type: ignore[import-not-found]
-                    self._inprocess = Llama(
-                        model_path=str(local_gguf_path),
-                        n_ctx=self.gguf_n_ctx,
-                        n_threads=self.gguf_n_threads,
-                        n_gpu_layers=-1,
-                        verbose=False,
+                    self._inprocess = _load_inprocess_llama(
+                        local_gguf_path, self.gguf_n_ctx, self.gguf_n_threads
                     )
                     logger.info("LocalLLMClient: in-process GGUF fallback from %s", local_gguf_path)
                 except Exception as exc:
@@ -515,31 +580,30 @@ class LocalLLMClient:
                         exc,
                     )
                     self._inprocess = None
-        if auto_start and is_apple_silicon():
+        if auto_start and is_apple_silicon() and self._inprocess is None and not operator_http_ready:
             ensure_mlx_server_running(self.base_url, self.model, auto_start=True)
         if self._inprocess is None:
             self._resolved_model = self._resolve_model_id()
         elif self._resolved_model is None:
-            # set by the in-process loader above when it succeeds; guard for the
-            # elif branch (explicit URL + HTTP-down fallback) that doesn't set it
             self._resolved_model = str(local_gguf_path) if _local_gguf_ready else f"{self.gguf_repo}::{self.gguf_filename}"
 
     @property
     def backend_name(self) -> str:
         if self._inprocess is not None:
             return "llama-cpp-python (in-process Metal/GPU)" if is_apple_silicon() else "llama-cpp-python (in-process)"
-        if is_apple_silicon():
+        if is_apple_silicon() and mlx_runtime_available():
             return "mlx-lm (HTTP server)"
-        return "http-fallback"
+        return "http (OpenAI-compatible)"
 
     def _resolve_model_id(self) -> str:
         """Return the best available model id from /models, or our default.
 
         Resolution order:
           1. exact configured model id if available
-          2. any id containing 'smollm' (SmolLM2 family)
-          3. first id
-          4. configured model as fallback
+          2. basename or stem match against configured ``self.model``
+          3. any id containing 'qwen', 'smollm', or 'smol'
+          4. first id
+          5. configured model as fallback
         """
         import urllib.request
         import urllib.error
@@ -550,7 +614,13 @@ class LocalLLMClient:
             ids = [m.get("id") for m in data.get("data", []) if m.get("id")]
             if self.model in ids:
                 return self.model
-            for needle in ("smollm", "smol"):
+            model_name = Path(self.model).name.lower()
+            model_stem = Path(self.model).stem.lower()
+            for mid in ids:
+                mid_low = mid.lower()
+                if (model_name and model_name in mid_low) or (model_stem and model_stem in mid_low):
+                    return mid
+            for needle in ("qwen", "smollm", "smol"):
                 for mid in ids:
                     if needle in mid.lower():
                         return mid
@@ -591,18 +661,18 @@ class LocalLLMClient:
             messages.append({"role": "system", "content": system})
         messages.append({"role": "user", "content": prompt})
 
-        # ----- In-process branch (Windows / Linux / Intel macOS) -----
+        # ----- In-process branch (Metal / CPU / CUDA via llama-cpp-python) -----
         if self._inprocess is not None:
             try:
-                result = self._inprocess.create_chat_completion(
-                    messages=messages,
-                    temperature=self.temperature,
-                    max_tokens=self.max_tokens,
-                )
-                content = str(result["choices"][0]["message"]["content"]).strip()
-                if content.startswith("```"):
-                    lines = [line for line in content.split("\n") if not line.startswith("```")]
-                    content = "\n".join(lines).strip()
+                kwargs: Dict[str, Any] = {
+                    "messages": messages,
+                    "temperature": self.temperature,
+                    "max_tokens": self.max_tokens,
+                }
+                kwargs.update(_filter_inprocess_kwargs(self._inprocess.create_chat_completion, self.extra_body))
+                result = self._inprocess.create_chat_completion(**kwargs)
+                raw_content = result["choices"][0]["message"].get("content") or ""
+                content = _strip_thinking_and_fences(str(raw_content))
                 if not content:
                     self._set_last_call_status("no_response", "in-process model returned empty content", started_at)
                     return None
@@ -612,14 +682,23 @@ class LocalLLMClient:
                 self._set_last_call_status("inprocess_error", str(exc), started_at)
                 return None
 
-        # ----- HTTP server branch (Apple Silicon mlx-lm + universal) -----
-        payload = {
+        # ----- HTTP server branch (llama-server / mlx-lm / OpenAI-compatible) -----
+        payload: Dict[str, Any] = {
             "model": self.resolved_model,
             "messages": messages,
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
             "stream": False,
         }
+        for key, value in self.extra_body.items():
+            if key != "chat_template_kwargs":
+                payload[key] = value
+        user_template_kwargs = self.extra_body.get("chat_template_kwargs")
+        if self.enable_thinking is not None or isinstance(user_template_kwargs, Mapping):
+            template_kwargs = dict(user_template_kwargs) if isinstance(user_template_kwargs, Mapping) else {}
+            if self.enable_thinking is not None:
+                template_kwargs.setdefault("enable_thinking", bool(self.enable_thinking))
+            payload["chat_template_kwargs"] = template_kwargs
         url = self.base_url.rstrip("/") + "/chat/completions"
         content, status, detail = _post_chat_completion(url, payload, self.timeout)
         self._set_last_call_status(status, detail, started_at)

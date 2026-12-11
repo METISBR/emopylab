@@ -70,3 +70,60 @@ class WeldedBeam(TensorProblem):
 
         G = hstack([-g1, -g2, -g3, -g4])
         return F, G
+
+
+class WeldedBeam4Obj(TensorProblem):
+    """Canonical Welded Beam Design (Ray & Liew 2002): 4 objectives, 4 variables, 7 inequality constraints.
+
+    Variables x = [h, l, t, b] (weld thickness, weld length, beam height, beam width), in inches.
+    Objectives (all minimised): f1 fabrication cost, f2 weld shear stress tau, f3 beam bending stress sigma,
+    f4 end deflection delta. Constraints are returned as g <= 0 (feasible).
+    """
+
+    P = 6000.0       # applied load (lb)
+    L = 14.0         # beam overhang (in)
+    E = 30.0e6       # Young modulus (psi)
+    G_MOD = 12.0e6   # shear modulus (psi)
+    TAU_MAX = 13600.0
+    SIGMA_MAX = 30000.0
+    DELTA_MAX = 0.25
+
+    def __init__(self) -> None:
+        xl = np.array([0.125, 0.1, 0.1, 0.125], dtype=np.float32)
+        xu = np.array([5.0, 10.0, 10.0, 5.0], dtype=np.float32)
+        super().__init__(n_var=4, n_obj=4, n_ieq_constr=7, xl=xl, xu=xu)
+
+    def _evaluate(self, X: Any) -> tuple[Any, Optional[Any]]:
+        xp = get_array_module()
+        h = X[:, 0:1]
+        l = X[:, 1:2]
+        t = X[:, 2:3]
+        b = X[:, 3:4]
+        P, L = self.P, self.L
+
+        # Shear stress in the weld (primary + secondary torsional component).
+        M = P * (L + l / 2.0)
+        R = xp.sqrt(l ** 2 / 4.0 + ((h + t) / 2.0) ** 2)
+        J = 2.0 * (np.sqrt(2.0) * h * l * (l ** 2 / 12.0 + ((h + t) / 2.0) ** 2))
+        tau_p = P / (np.sqrt(2.0) * h * l)
+        tau_s = M * R / J
+        tau = xp.sqrt(tau_p ** 2 + 2.0 * tau_p * tau_s * l / (2.0 * R) + tau_s ** 2)
+
+        f1 = 1.10471 * (h ** 2) * l + 0.04811 * t * b * (L + l)
+        f2 = tau
+        f3 = 6.0 * P * L / (b * t ** 2)
+        f4 = 4.0 * P * L ** 3 / (self.E * t ** 3 * b)
+        F = hstack([f1, f2, f3, f4])
+
+        P_c = (4.013 * self.E * xp.sqrt(t ** 2 * b ** 6 / 36.0) / (L ** 2)) * (
+            1.0 - (t / (2.0 * L)) * np.sqrt(self.E / (4.0 * self.G_MOD))
+        )
+        g1 = tau - self.TAU_MAX
+        g2 = f3 - self.SIGMA_MAX
+        g3 = h - b
+        g4 = 0.10471 * (h ** 2) + 0.04811 * t * b * (L + l) - 5.0
+        g5 = 0.125 - h
+        g6 = f4 - self.DELTA_MAX
+        g7 = P - P_c
+        G = hstack([g1, g2, g3, g4, g5, g6, g7])
+        return F, G

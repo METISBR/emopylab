@@ -123,6 +123,11 @@ class CMOEAMSG(LoopAlgorithm):
         super().__init__(pop_size=pop_size, sampling=sampling, **kwargs)
         self.type = type
 
+    def _budget_left(self, reserve: int = 0) -> bool:
+        """Return True when enough evaluations remain for at least `reserve` more calls."""
+        r = self._remaining_evaluations()
+        return r is None or r > reserve
+
     def _initialize_infill(self):
         rng = self.rng
         P1 = self.evaluate(self.random_decs(POP))
@@ -135,6 +140,8 @@ class CMOEAMSG(LoopAlgorithm):
         self.Ar = P1
         P1, _ = env_selection1(P1, POP, self.priority, 0, 0)
         for h in range(len(P1)):
+            if not self._budget_left(reserve=POP):   # do not starve the main loop / environment selection
+                break
             while True:
                 X = P1[[h]]
                 g = np.sign(self._gradient(X, 0, 0))

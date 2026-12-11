@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import math
 
 import numpy as np
+from core.operator import fallback_rng
 from core.population import Population
 from operators.sampling.lhs import LatinHypercubeSampling
 from operators.sampling.rnd import (
@@ -35,7 +36,7 @@ def rng_from_algo(algo):
     if isinstance(rng, np.random.Generator):
         return rng
     if rng is None:
-        rng = np.random.default_rng()
+        rng = fallback_rng()
         algo.random_state = rng
         return rng
     return np.random.default_rng(int(rng))

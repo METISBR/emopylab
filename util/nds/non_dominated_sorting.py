@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 import numpy as np
 
-from core.nds.ens import efficient_non_dominated_sort
+from core.nds.ens import efficient_non_dominated_sort, non_dominated_mask
 
 
 def fast_non_dominated_sort(F: np.ndarray, G: np.ndarray | None = None) -> list[np.ndarray]:
@@ -114,8 +114,10 @@ def find_non_dominated(F: np.ndarray, G: np.ndarray | None = None) -> np.ndarray
             mask[min_cv_indices[sub_mask]] = True
             return mask
 
-    # Pure Pareto non-domination
-    # Vectorized / pairwise check
+    # Pure Pareto non-domination: compiled pairwise kernel when available, interpreted loop otherwise
+    compiled = non_dominated_mask(F)
+    if compiled is not None:
+        return compiled
     is_efficient = np.ones(N, dtype=bool)
     for i in range(N):
         if not is_efficient[i]:

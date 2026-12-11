@@ -1,6 +1,7 @@
 """Catalog Taxonomy and Tier Classification Subsystem for EmoPyLab.
 
-Formalizes the architectural maturity and algorithmic provenance of the 298 solvers:
+Formalizes the architectural maturity and algorithmic provenance of the solver catalog and holds the single
+counting rule behind every catalog figure the project reports (``catalog_counts``):
 - Tier 1: Native Full Implementations (Authorial / complex architectures with custom operators).
 - Tier 2: Canonical Parametric Adapters (Standard literature algorithms with validated operators).
 - Tier 3: Experimental / Community Contributed solvers.
@@ -8,9 +9,12 @@ Formalizes the architectural maturity and algorithmic provenance of the 298 solv
 
 from __future__ import annotations
 
+import re
 from enum import Enum
 from pathlib import Path
 from typing import Any, NamedTuple
+
+from .platemo_map import PLATEMO_ADAPTATIONS
 
 
 class SolverTier(Enum):
@@ -60,17 +64,17 @@ TIER_1_NATIVE_REGISTRY: dict[str, dict[str, Any]] = {
         "year": 2026,
         "flags": {"many", "multi", "real", "gradient_subspace_approximation", "stochastic_differential", "mud"},
     },
-    "maaco": {
-        "name": "MAACO",
-        "reference": "Multi-Armed Adaptive Ant Colony Optimization for EMO",
-        "year": 2026,
-        "flags": {"many", "multi", "real", "adaptive_ant_colony"},
+    "sswcma": {
+        "name": "SSWCMA",
+        "reference": "Santos, Takahashi & Moreira. A CMA Stochastic Differential Equation Approach for Many-Objective Optimization. IEEE CEC 2012 (SSW: Schaffler, Schultz & Weinzierl, JOTA 2002; CMA: Hansen 2006, Igel, Hansen & Roth 2007)",
+        "year": 2012,  # unconfirmed: taken from the folder name CEC2012-A1, not from the paper text
+        "flags": {"many", "multi", "real", "covariance_matrix_adaptation", "stochastic_differential_equations"},
     },
-    "larc_nsga3": {
-        "name": "LARC-NSGA3",
-        "reference": "Localized Adaptive Reference Coordinate NSGA-III",
+    "aos_apd_maoea": {
+        "name": "AOS-APD-MaOEA",
+        "reference": "Adaptive Operator Selection and Angle-Penalized Distance for Many-Objective Evolutionary Optimization",
         "year": 2026,
-        "flags": {"many", "multi", "real", "reference_directions", "larc"},
+        "flags": {"many", "multi", "real", "adaptive_operator_selection", "angle_penalized_distance"},
     },
     "gasde": {
         "name": "GASDE",
@@ -93,16 +97,73 @@ TIER_1_NATIVE_REGISTRY: dict[str, dict[str, Any]] = {
 }
 
 
+# Packages under ``algorithms/`` that hold code shared by several solvers instead of a solver of their own.
+SHARED_UTILITY_ENTRIES: frozenset[str] = frozenset({"community_utils"})
+
+_MOEAD_FAMILY = re.compile(r"moea_?d")
+
+
+def _root(root_dir: Path | None) -> Path:
+    return Path(root_dir) if root_dir is not None else Path(__file__).resolve().parent.parent.parent
+
+
+def list_algorithm_entries(root_dir: Path | None = None) -> list[str]:
+    """Names of the catalog entries: the packages under ``algorithms/`` (one directory with an ``__init__.py`` each)."""
+    algo_dir = _root(root_dir) / "algorithms"
+    if not algo_dir.is_dir():
+        return []
+    return sorted(d.name for d in algo_dir.iterdir()
+                  if d.is_dir() and not d.name.startswith((".", "_")) and (d / "__init__.py").is_file())
+
+
+def list_problem_classes() -> list[str]:
+    """Names of the benchmark problem classes (backend-specific aliases of the same problem are not counted)."""
+    from problems.registry import list_problem_names
+
+    return sorted(name for name in list_problem_names() if not name.endswith("_jax"))
+
+
+def catalog_counts(root_dir: Path | None = None) -> dict[str, Any]:
+    """The figures of the catalog and the rule that produces each of them.
+
+    * ``algorithm_entries``: packages under ``algorithms/``;
+    * ``platemo_adaptations``: entries that adapt an algorithm distributed with PlatEMO v4.14 and keep its name;
+    * ``other_entries``: the remaining entries (native solvers, solvers under the project's own short names,
+      shared utilities);
+    * ``shared_utility_entries``: entries that hold shared code, not a solver;
+    * ``moead_family_entries``: entries whose name carries the MOEA/D stem;
+    * ``problem_classes``: benchmark problem classes of ``problems.registry``.
+    """
+    entries = list_algorithm_entries(root_dir)
+    adapted = [e for e in entries if e in PLATEMO_ADAPTATIONS]
+    return {
+        "algorithm_entries": len(entries),
+        "platemo_adaptations": len(adapted),
+        "other_entries": len(entries) - len(adapted),
+        "shared_utility_entries": sorted(e for e in entries if e in SHARED_UTILITY_ENTRIES),
+        "native_tier1_entries": sorted(e for e in entries if e in TIER_1_NATIVE_REGISTRY),
+        "moead_family_entries": sum(1 for e in entries if _MOEAD_FAMILY.search(e)),
+        "problem_classes": len(list_problem_classes()),
+    }
+
+
 def print_taxonomy_summary() -> None:
-    """Prints a structured summary of the 298 algorithm catalog taxonomy."""
+    """Prints a structured summary of the algorithm catalog taxonomy."""
+    counts = catalog_counts()
+    native = [k for k in TIER_1_NATIVE_REGISTRY if k in set(counts["native_tier1_entries"])]
     print("=" * 70)
-    print("  EmoPyLab Metaheuristic Catalog Taxonomy (298 Solvers)")
+    print(f"  EmoPyLab Metaheuristic Catalog Taxonomy ({counts['algorithm_entries']} entries)")
     print("=" * 70)
-    print(f"  - Tier 1 Native Full Architectures: {len(TIER_1_NATIVE_REGISTRY)} algorithms")
-    for key, meta in TIER_1_NATIVE_REGISTRY.items():
+    print(f"  - Adaptations of algorithms distributed with PlatEMO v4.14: {counts['platemo_adaptations']}")
+    print(f"  - Other entries: {counts['other_entries']} "
+          f"(of which shared utility packages: {', '.join(counts['shared_utility_entries']) or 'none'})")
+    print(f"  - MOEA/D-family entries: {counts['moead_family_entries']}")
+    print(f"  - Benchmark problem classes: {counts['problem_classes']}")
+    print(f"  - Tier 1 Native Full Architectures: {len(native)} entries")
+    for key in native:
+        meta = TIER_1_NATIVE_REGISTRY[key]
         print(f"    * {meta['name']} ({meta['year']}): {meta['reference']}")
-    print("  - Tier 2 Canonical Literature Adapters: 240+ algorithms")
-    print("  - Tier 3 Experimental / Domain-Specific Solvers: 50+ algorithms")
+    print("  - Tier 2 Canonical Literature Adapters: every other solver entry")
     print("=" * 70)
 
 
@@ -182,6 +243,11 @@ __all__ = [
     "SolverTier",
     "SolverMetadata",
     "TIER_1_NATIVE_REGISTRY",
+    "PLATEMO_ADAPTATIONS",
+    "SHARED_UTILITY_ENTRIES",
+    "catalog_counts",
+    "list_algorithm_entries",
+    "list_problem_classes",
     "print_taxonomy_summary",
     "classify_algorithm",
     "get_catalog_summary",

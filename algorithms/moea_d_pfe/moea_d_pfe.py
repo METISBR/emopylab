@@ -149,7 +149,7 @@ class MOEADPFE(LoopAlgorithm):
     def step(self):
         rng, N = self.rng, self.N
         offs = []
-        for i in range(N):
+        for i in range(len(self.W)):
             P = self.B[i][rng.permutation(self.B.shape[1])]
             o = self.evaluate(ga_half(self.problem, decs(self.pop)[P[:2]], rng=rng))
             offs.append(o)

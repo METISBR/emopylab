@@ -156,10 +156,13 @@ def build_execution_manifest(
         except Exception:
             pass
 
-    manifest = {
+    sanitized_config = _sanitize_config_for_manifest(config)
+    config_hash = _sha256_text(_canonical_json_dumps(sanitized_config))
+
+    deterministic_payload = {
         "manifest_version": EXPERIMENT_MANIFEST_VERSION,
-        "timestamp_iso": datetime.now().astimezone().isoformat(),
-        "config": _sanitize_config_for_manifest(config),
+        "config": sanitized_config,
+        "config_hash": config_hash,
         "selection": {
             "problem_ids": list(selected_problem_ids),
             "algorithm_ids": list(selected_algorithm_ids),
@@ -176,10 +179,10 @@ def build_execution_manifest(
         "execution_backend": execution_backend,
         "execution_backend_label": execution_backend_label,
     }
-    manifest_json = _canonical_json_dumps(manifest)
-    sha = _sha256_text(manifest_json)
-    manifest["manifest_sha256"] = sha
-    manifest["config_hash"] = sha
+    manifest_sha = _sha256_text(_canonical_json_dumps(deterministic_payload))
+    manifest = dict(deterministic_payload)
+    manifest["timestamp_iso"] = datetime.now().astimezone().isoformat()
+    manifest["manifest_sha256"] = manifest_sha
     return manifest
 
 

@@ -30,6 +30,7 @@ EMOPYLAB_ALGORITHMS = [
     {"class_name": "DNV_MaOEA", "name": "DNV-MaOEA"},
     {"class_name": "SSW", "name": "SSW"},
     {"class_name": "SSW2", "name": "SSW-II"},
+    {"class_name": "SSWCMA", "name": "SSWCMA"},
     {"class_name": "UNSGA3", "name": "U-NSGA-III"},
 ]
 
@@ -518,8 +519,25 @@ from core.execution.reproducibility import (
     build_execution_manifest as core_build_execution_manifest,
     build_seed_plan as core_build_seed_plan,
 )
+from core.execution.provenance import (
+    build_mcdm_record as core_build_mcdm_record,
+    environment_fingerprint as core_environment_fingerprint,
+)
+from core.execution.threads import (
+    single_threaded_workers as core_single_threaded_workers,
+    worker_initializer as core_worker_initializer,
+)
+from core.execution.telemetry import (
+    DEFAULT_WINDOW as CORE_TELEMETRY_WINDOW,
+    GenerationRingBuffer as CoreGenerationRingBuffer,
+    append_history_entry as core_append_history_entry,
+    clear_history as core_clear_history,
+    export_history_parquet as core_export_history_parquet,
+    history_exists as core_history_exists,
+    load_history as core_load_history,
+)
 from core.llm.formulation import LLMFormulationService as CoreLLMFormulationService
-from core.mcdm.decision import select_compromise_solution
+from core.mcdm.decision import back_map_decision, select_compromise_solution
 from core.registry.backend_selection import (
     iter_operator_runtime_candidates as core_iter_operator_runtime_candidates,
     looks_like_jax_identifier as core_looks_like_jax_identifier,
@@ -1237,14 +1255,14 @@ def _algorithm_uses_local_llm(spec: AlgorithmSpec) -> bool:
         str(getattr(spec, "id", "")),
     )
     joined = " ".join(fields).lower()
-    if "larc" in joined or "ollama" in joined:
+    if "ollama" in joined:
         return True
 
     try:
         flags = {str(flag).strip().lower() for flag in (spec.flags or set())}
     except Exception:  # noqa: BLE001
         flags = set()
-    return any(flag in {"llm", "local_llm", "ollama", "larc"} for flag in flags)
+    return any(flag in {"llm", "local_llm", "ollama"} for flag in flags)
 
 
 def _resolve_parallel_workers_for_algorithms(
@@ -1265,7 +1283,7 @@ def _resolve_parallel_workers_for_algorithms(
     llm_selected = any(_algorithm_uses_local_llm(spec) for spec in selected_algorithms)
     if llm_selected and effective > LLM_LOCAL_MAX_PARALLEL_WORKERS:
         warnings.append(
-            "Local LLM algorithm selected (LARC). "
+            "Local LLM algorithm selected. "
             f"Limiting parallel_workers to {LLM_LOCAL_MAX_PARALLEL_WORKERS} to reduce memory pressure."
         )
         effective = LLM_LOCAL_MAX_PARALLEL_WORKERS
@@ -1302,7 +1320,7 @@ def _assert_local_lmstudio_model_available(
             payload = response.read().decode("utf-8")
     except Exception as exc:
         raise RuntimeError(
-            "LM Studio local is unavailable for LARC_NSGA3. "
+            "LM Studio local is unavailable. "
             f"URL={chat_url!r}, expected model={model!r}."
         ) from exc
 
@@ -1336,7 +1354,7 @@ def _assert_local_lmstudio_model_available(
     if not matched:
         available_str = ", ".join(sorted(available_models))
         raise RuntimeError(
-            "LM Studio model required by LARC_NSGA3 is not available in memory. "
+            "The required LM Studio model is not available in memory. "
             f"expected={model!r}; loaded={available_str}."
         )
 
@@ -1416,28 +1434,26 @@ def build_execution_manifest(
     execution_backend: str,
     execution_backend_label: str,
 ) -> dict[str, Any]:
-    manifest = {
-        "manifest_version": EXPERIMENT_MANIFEST_VERSION,
-        "timestamp_en_us": format_timestamp_en_us(),
-        "config": _sanitize_config_for_manifest(config),
-        "selection": {
-            "problem_ids": list(selected_problem_ids),
-            "algorithm_ids": list(selected_algorithm_ids),
-            "metric_ids": list(selected_metric_ids),
-        },
-        "seed_plan": {
-            "mode": seed_plan.get("mode", SEED_MODE_RANDOM),
-            "deterministic": bool(seed_plan.get("deterministic", False)),
-            "base_seed": int(seed_plan.get("base_seed", 1)),
-            "step": int(seed_plan.get("step", 1)),
-            "provided_sequence": list(seed_plan.get("provided_sequence", [])),
-            "seeds": list(seed_plan.get("seeds", [])),
-        },
-        "execution_backend": execution_backend,
-        "execution_backend_label": execution_backend_label,
-    }
-    manifest_json = _canonical_json_dumps(manifest)
-    manifest["manifest_sha256"] = _sha256_text(manifest_json)
+    """Execution manifest of a GUI campaign.
+
+    Delegates to ``core.execution.reproducibility`` so that the GUI and the CLI produce the same digest:
+    ``manifest_sha256`` covers the configuration, selection, seed plan and backend only. Timestamps and the software
+    environment are stored next to it, never inside it, so identical configurations hash identically on every run.
+    """
+    manifest = core_build_execution_manifest(
+        config=config,
+        seed_plan=seed_plan,
+        selected_problem_ids=selected_problem_ids,
+        selected_algorithm_ids=selected_algorithm_ids,
+        selected_metric_ids=selected_metric_ids,
+        execution_backend=execution_backend,
+        execution_backend_label=execution_backend_label,
+    )
+    manifest["timestamp_en_us"] = format_timestamp_en_us()
+    try:
+        manifest["environment"] = core_environment_fingerprint()
+    except Exception:  # noqa: BLE001
+        pass
     return manifest
 
 
@@ -1590,7 +1606,7 @@ def ensure_plugin_directories(base_dir: Path) -> dict[str, Path]:
 detect_gpu_runtime = core_detect_gpu_runtime
 build_gpu_status_text = core_build_gpu_status_text
 build_seed_plan = core_build_seed_plan
-build_execution_manifest = core_build_execution_manifest
+# build_execution_manifest (defined above) wraps the core implementation and adds the environment fingerprint.
 ensure_plugin_directories = core_ensure_plugin_directories
 LLMFormulationService = CoreLLMFormulationService
 
@@ -4012,7 +4028,8 @@ class ExperimentBridge(QObject):
     def _save_results_to_history(self, payload: dict[str, Any]) -> None:
         """
         Saves the execution result to a persistent JSON history file.
-        Appends the new result to 'test_module_results/results.json' inside the base package directory.
+        Appends the new result to 'test_module_results/results.jsonl.gz' (gzip-compressed JSON lines) inside the
+        base package directory.
         """
         try:
             # 1. Prepare directory anchored to base_dir
@@ -4037,32 +4054,13 @@ class ExperimentBridge(QObject):
                 "payload": payload
             }
 
-            # 3. Load existing history
-            history = []
-            if results_file.exists():
-                try:
-                    text_content = results_file.read_text(encoding="utf-8")
-                    if text_content.strip():
-                        history = json.loads(text_content)
-                        if not isinstance(history, list):
-                            history = []
-                except Exception as e:
-                    print(f"Warning: Could not load existing results history: {e}")
-
-            # 4. Append and Save
-            class NumpyEncoder(json.JSONEncoder):
-                def default(self, obj: Any) -> Any:
-                    import numpy as np
-                    if isinstance(obj, np.integer): return int(obj)
-                    if isinstance(obj, np.floating): return float(obj)
-                    if isinstance(obj, np.ndarray): return obj.tolist()
-                    try:
-                        return super().default(obj)
-                    except TypeError:
-                        return str(obj)
-
-            history.append(entry)
-            results_file.write_text(json.dumps(history, indent=2, ensure_ascii=False, cls=NumpyEncoder), encoding="utf-8")
+            # 3. Append to the compressed history (gzip JSON lines): one line per execution, O(1) in the size of
+            #    the existing history. A legacy results.json, if present, is still read by the loader.
+            results_file = core_append_history_entry(results_dir, entry)
+            try:
+                core_export_history_parquet(results_dir)   # columnar summary; no-op without pyarrow
+            except Exception:  # noqa: BLE001
+                pass
             print(f"Result saved to {results_file}")
 
         except Exception as e:
@@ -5137,6 +5135,20 @@ class ExperimentBridge(QObject):
                 self._last_emit_time = 0.0
                 self._last_emitted_percent = -1
                 self._last_partial_emit_time = 0.0
+                # Live window: the last B front checkpoints stay in memory; older ones are streamed to a
+                # gzip archive that is only created if the run outlives the window (core.execution.telemetry).
+                self.front_buffer = CoreGenerationRingBuffer(
+                    capacity=CORE_TELEMETRY_WINDOW,
+                    archive=self._trajectory_archive_path,
+                )
+
+            def _trajectory_archive_path(self) -> Path:
+                safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{self._algo_label}_{self._problem_name}").strip("_")
+                stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+                return (
+                    Path(__file__).resolve().parent / "test_module_results" / "trajectories"
+                    / f"{safe}_run{self._run_index}_{stamp}.jsonl.gz"
+                )
 
             def notify(self, algorithm: Any) -> None:
                 if self.owner._cancelled:
@@ -5189,6 +5201,10 @@ class ExperimentBridge(QObject):
                 front = extract_front(pop_f_raw)
                 if front.size == 0:
                     return
+                try:
+                    self.front_buffer.push(n_eval, front)
+                except Exception:  # noqa: BLE001  (telemetry never interrupts a run)
+                    pass
 
                 metric_context["current_population_F"] = extract_matrix(pop_f_raw)
                 metric_context["current_population_X"] = extract_matrix(_pop_get("X"))
@@ -5365,6 +5381,7 @@ class ExperimentBridge(QObject):
                 "history": callback.history,
                 "x_history": callback.fe_history,
                 "generations": callback.fe_history,
+                "front_window": callback.front_buffer.summary(),
                 "final_front": final_front,
                 "final_population": {
                     "F": None if final_pop_F is None else np.asarray(final_pop_F).tolist(),
@@ -5619,7 +5636,13 @@ class ExperimentBridge(QObject):
 
             process_futures: dict[concurrent.futures.Future, tuple[AlgorithmSpec, int, int]] = {}
 
-            with concurrent.futures.ProcessPoolExecutor(max_workers=parallel_workers) as executor:
+            # Each worker runs one trial on one numerical thread: W workers on a C-core machine must not
+            # start W x C BLAS/OpenMP threads (see core.execution.threads).
+            with core_single_threaded_workers(1), concurrent.futures.ProcessPoolExecutor(
+                max_workers=parallel_workers,
+                initializer=core_worker_initializer,
+                initargs=(1,),
+            ) as executor:
                 for algo_spec, run_idx in tasks:
                     if self._cancelled:
                         break
@@ -6740,7 +6763,7 @@ class EmoPyLabMainWindow(QMainWindow):
         status_bar.addWidget(hw_label)
 
         # Version & Research Group Attribution
-        ver_label = QLabel('<span style="color: #64748B;">EmoPyLab v1.0.7 • </span>')
+        ver_label = QLabel('<span style="color: #64748B;">EmoPyLab v1.0.9 • </span>')
         status_bar.addPermanentWidget(ver_label)
 
         metis_link = QLabel(
@@ -10147,7 +10170,7 @@ class EmoPyLabMainWindow(QMainWindow):
         self.exp_parallel_workers_spin.setToolTip(
             "Parallel workers for multi-run executions (processes when supported). "
             f"Recommended: {default_workers}. Max on this machine: {max_workers}. "
-            f"When LARC_NSGA3 is selected, workers are capped at {LLM_LOCAL_MAX_PARALLEL_WORKERS} for memory safety."
+            f"When a local-LLM algorithm is selected, workers are capped at {LLM_LOCAL_MAX_PARALLEL_WORKERS} for memory safety."
         )
         backend_form.addRow("Parallel Workers:", self.exp_parallel_workers_spin)
 
@@ -13366,7 +13389,7 @@ class EmoPyLabMainWindow(QMainWindow):
         self.btn_load_history = QPushButton("Load History")
         self.btn_load_history.setIcon(app_icon("history"))
         self.btn_load_history.setStyleSheet(AppStyles.secondary_button_style())
-        self.btn_load_history.setToolTip("Load saved runs from results.json")
+        self.btn_load_history.setToolTip("Load saved runs from the compressed history (results.jsonl.gz)")
         self.btn_load_history.clicked.connect(self._load_results_history)
         file_actions.addWidget(self.btn_load_history)
 
@@ -13387,7 +13410,7 @@ class EmoPyLabMainWindow(QMainWindow):
         self.btn_clear_history = QPushButton("Clear History")
         self.btn_clear_history.setIcon(app_icon("delete"))
         self.btn_clear_history.setStyleSheet(AppStyles.danger_button_style())
-        self.btn_clear_history.setToolTip("Permanently delete saved runs from results.json.")
+        self.btn_clear_history.setToolTip("Permanently delete the saved run history.")
         self.btn_clear_history.clicked.connect(self._clear_results_history)
         file_actions.addWidget(self.btn_clear_history)
 
@@ -13399,12 +13422,17 @@ class EmoPyLabMainWindow(QMainWindow):
 
         self.mcdm_method_combo = QComboBox()
         self.mcdm_method_combo.addItem("TOPSIS", "topsis")
+        self.mcdm_method_combo.addItem("PROMETHEE II (net outranking flow)", "promethee")
+        self.mcdm_method_combo.addItem("Compromise Programming (L1)", "l1")
+        self.mcdm_method_combo.addItem("Compromise Programming (L2)", "l2")
+        self.mcdm_method_combo.addItem("Compromise Programming (L-inf, Chebyshev)", "linf")
+        self.mcdm_method_combo.addItem("VIKOR", "vikor")
         self.mcdm_method_combo.addItem("Weighted Sum (normalized)", "weighted_sum")
         mcdm_row.addWidget(self.mcdm_method_combo)
 
         self.mcdm_weights_edit = QLineEdit()
         self.mcdm_weights_edit.setStyleSheet(AppStyles.search_input_style())
-        self.mcdm_weights_edit.setPlaceholderText("weights, e.g. 0.5,0.5")
+        self.mcdm_weights_edit.setPlaceholderText("weights: 0.5,0.5 | entropy | roc: 1,2 (rank per objective)")
         mcdm_row.addWidget(self.mcdm_weights_edit)
 
         self.mcdm_apply_btn = QPushButton("Apply MCDM")
@@ -13558,14 +13586,38 @@ class EmoPyLabMainWindow(QMainWindow):
         best_score = float(decision["score"])
         selected = np.asarray(decision["selected"], dtype=float)
         decision_saved_path = self.mcdm_decision_storage_path
+
+        # Decision-space back-mapping: recover x* (and g*) of the chosen objective vector from the run's final
+        # population, whose F/X/G matrices are row-aligned.
+        back_mapped: dict[str, Any] | None = None
+        final_population = run_payload.get("final_population")
+        if isinstance(final_population, dict):
+            try:
+                back_mapped = back_map_decision(
+                    selected,
+                    final_population.get("F"),
+                    final_population.get("X"),
+                    final_population.get("G"),
+                )
+            except Exception:  # noqa: BLE001
+                back_mapped = None
+        selected_x = None if back_mapped is None else np.asarray(back_mapped["x"], dtype=float)
+        selected_g = None if back_mapped is None or "g" not in back_mapped else np.asarray(back_mapped["g"], dtype=float)
+
         decision_snapshot = {
             "method_id": str(decision.get("method", method)),
             "method_label": str(self.mcdm_method_combo.currentText()).strip(),
             "weights_input": raw_weights,
+            "weights_source": str(decision.get("weights_source", "user")),
             "weights_normalized": np.asarray(decision.get("weights", []), dtype=float).tolist(),
             "score": best_score,
             "front_index": best_idx,
             "selected_point": selected.tolist(),
+            "selected_decision": None if selected_x is None else selected_x.tolist(),
+            "selected_constraints": None if selected_g is None else selected_g.tolist(),
+            "selected_feasible": None if back_mapped is None else back_mapped.get("feasible"),
+            "back_mapping_exact": None if back_mapped is None else bool(back_mapped.get("exact", False)),
+            "all_scores": np.asarray(decision.get("all_scores", []), dtype=float).tolist(),
             "n_points_front": int(front.shape[0]),
             "n_obj": int(front.shape[1]),
             "run_ref": {
@@ -13587,9 +13639,20 @@ class EmoPyLabMainWindow(QMainWindow):
 
         score_label = f"score={best_score:.6g}"
         values_label = ", ".join(f"f{i+1}={v:.6g}" for i, v in enumerate(selected))
-        self.mcdm_result_label.setText(
-            f"MCDM result ({self.mcdm_method_combo.currentText()}): point #{best_idx + 1} | {score_label} | {values_label}"
+        decision_label = (
+            ""
+            if selected_x is None
+            else " | x* = [" + ", ".join(f"{v:.6g}" for v in selected_x[:12]) + (", ...]" if selected_x.size > 12 else "]")
         )
+        self.mcdm_result_label.setText(
+            f"MCDM result ({self.mcdm_method_combo.currentText()}): point #{best_idx + 1} | {score_label} | "
+            f"{values_label}{decision_label}"
+        )
+        if selected_x is not None and hasattr(self, "_append_log"):
+            self._append_log(
+                "MCDM back-mapping: x* = [" + ", ".join(f"{v:.8g}" for v in selected_x) + "]"
+                + ("" if selected_g is None else " | g* = [" + ", ".join(f"{v:.6g}" for v in selected_g) + "]")
+            )
         self.mcdm_result_label.setStyleSheet(AppStyles.status_pill_style(AppStyles.SUCCESS))
         self.mcdm_result_label.setToolTip(
             str(decision_saved_path) if ok_mcdm_save else mcdm_save_message
@@ -13603,11 +13666,26 @@ class EmoPyLabMainWindow(QMainWindow):
             now_dt = datetime.now().astimezone()
             wrapper = {
                 "kind": "emopylab_mcdm_decision",
-                "schema_version": 1,
+                "schema_version": 2,
                 "saved_at_iso": now_dt.isoformat(),
                 "saved_at_en_us": format_timestamp_en_us(now_dt),
                 "payload": dict(decision_snapshot),
             }
+            try:
+                # Sealed provenance record: weights, full ranking, selected objectives and decision vector, closed by
+                # a SHA-256 checksum that `emopylab verify` recomputes.
+                wrapper["record"] = core_build_mcdm_record(
+                    method=str(decision_snapshot.get("method_id", "")),
+                    weights=decision_snapshot.get("weights_normalized", []),
+                    scores=decision_snapshot.get("all_scores", []),
+                    selected_index=int(decision_snapshot.get("front_index", 0)),
+                    selected_objectives=decision_snapshot.get("selected_point", []),
+                    selected_decision=decision_snapshot.get("selected_decision"),
+                    selected_constraints=decision_snapshot.get("selected_constraints"),
+                    run_reference=decision_snapshot.get("run_ref"),
+                )
+            except Exception:  # noqa: BLE001
+                pass
             self._json_write_with_numpy(path, wrapper)
             return True, f"MCDM decision saved: {path}"
         except Exception as exc:  # noqa: BLE001
@@ -16554,22 +16632,17 @@ class EmoPyLabMainWindow(QMainWindow):
     def _load_results_history_impl(self, *, silent: bool) -> int:
         """Load persisted history into Analysis state. Returns number of loaded runs."""
         base_root = getattr(self, "base_dir", Path(__file__).resolve().parent)
-        results_file = base_root / "test_module_results" / "results.json"
-        if not results_file.exists():
+        results_dir = base_root / "test_module_results"
+        if not core_history_exists(results_dir):
             if not silent:
-                QMessageBox.information(self, "Load History", f"No history file found at {results_file}.")
+                QMessageBox.information(self, "Load History", f"No history file found in {results_dir}.")
             return 0
         try:
-            content = results_file.read_text(encoding="utf-8")
-            if not content.strip():
+            # Compressed archive (results.jsonl.gz) plus a legacy results.json when one exists.
+            history = core_load_history(results_dir)
+            if not history:
                 if not silent:
                     QMessageBox.information(self, "Load History", "History file is empty.")
-                return 0
-
-            history = json.loads(content)
-            if not isinstance(history, list):
-                if not silent:
-                    QMessageBox.warning(self, "Load History", "Invalid history file format (expected list).")
                 return 0
 
             loaded_runs = 0
@@ -16654,8 +16727,8 @@ class EmoPyLabMainWindow(QMainWindow):
     def _clear_results_history(self) -> None:
         """Delete test_module_results/results.json after user confirmation."""
         base_root = getattr(self, "base_dir", Path(__file__).resolve().parent)
-        results_file = base_root / "test_module_results" / "results.json"
-        if not results_file.exists():
+        results_dir = base_root / "test_module_results"
+        if not core_history_exists(results_dir):
             QMessageBox.information(self, "Clear History", "No history file found.")
             return
         ans = QMessageBox.question(
@@ -16667,9 +16740,8 @@ class EmoPyLabMainWindow(QMainWindow):
 
         if ans == QMessageBox.StandardButton.Yes:
             try:
-                # 1. Delete the file on disk
-                if results_file.exists():
-                    results_file.unlink()
+                # 1. Delete the history files on disk (compressed archive, legacy JSON, Parquet export)
+                core_clear_history(results_dir)
 
                 # 2. Reset in-memory state (current Analysis tab state)
                 self.results = {}
@@ -17252,8 +17324,8 @@ def main() -> int:
 
     splash.update_progress(
         70,
-        "Registering 298+ Metaheuristics & Analytical Suites...",
-        "Registering NSGA-II/III, MOEA/D, RVEA, SparseEA, MaACO & benchmarks",
+        "Registering 303 Catalog Entries & Analytical Suites...",
+        "Registering NSGA-II/III, MOEA/D, RVEA, SparseEA, AOS-APD-MaOEA & benchmarks",
         step_text="Phase 3/4",
     )
     window = EmoPyLabMainWindow()

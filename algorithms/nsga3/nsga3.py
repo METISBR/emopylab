@@ -488,8 +488,18 @@ class NSGA3(Algorithm):
     ALGO_FLAGS = {"multi", "many", "real", "integer", "binary", "permutation", "label", "constrained"}
     OBJECTIVE_SCOPE = "many"
     def __init__(self, pop_size: int = 100, ref_dirs=None, sampling=None,
-                 seed=None, use_gpu: bool = False, array_backend: str = "auto", **kwargs: Any) -> None:
+                 seed=None, use_gpu: bool = False, array_backend: str = "auto",
+                 prob_c: float = 1.0, eta_c: float = 30.0, prob_m: float = 1.0, eta_m: float = 20.0,
+                 **kwargs: Any) -> None:
+        """``prob_c``/``eta_c`` are the probability and distribution index of the simulated binary crossover;
+        ``prob_m``/``eta_m`` those of the polynomial mutation (``prob_m`` is the expected number of mutated variables
+        per solution, i.e. a per-variable probability of ``prob_m / D``)."""
+        for name in ("crossover", "mutation"):
+            if kwargs.pop(name, None) is not None:
+                warnings.warn(f"NSGA3 does not take a '{name}' operator object; its SBX and polynomial mutation are "
+                              "configured with prob_c, eta_c, prob_m and eta_m.", stacklevel=2)
         super().__init__(seed=seed, use_gpu=use_gpu, array_backend=array_backend, **kwargs)
+        self.variation_parameters = [float(prob_c), float(eta_c), float(prob_m), float(eta_m)]
         self.pop_size = int(max(2, pop_size))
         self.ref_dirs = None if ref_dirs is None else np.asarray(ref_dirs, dtype=float)
         self.sampling = LatinHypercubeSampling() if sampling is None else sampling
@@ -531,8 +541,8 @@ class NSGA3(Algorithm):
                 parents[j] = a if cv[a] < cv[b] else b if cv[b] < cv[a] else int(rng.choice([a, b]))
             else:
                 parents[j] = int(rng.choice([a, b]))
-        # Community defaults: SBX eta=30/prob=1, PM eta=20.
-        return OperatorGA(self.problem, self.pop[parents], Parameter=[1.0, 30.0, 1.0, 20.0], rng=rng)
+        # Defaults follow the reference implementation: SBX eta=30/prob=1, PM eta=20.
+        return OperatorGA(self.problem, self.pop[parents], Parameter=list(self.variation_parameters), rng=rng)
 
     def _advance(self, infills=None, **kwargs):
         if infills is None or len(infills) == 0:

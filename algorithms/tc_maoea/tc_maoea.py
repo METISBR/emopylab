@@ -13,13 +13,9 @@ mechanisms are exposed as flags so controlled ablations stay attributable:
   ``"degenerate_pos"`` (default) adapts reference directions only under detected
   degeneracy and projects them back onto the positive simplex, avoiding the
   negative-coordinate corruption of the APD angle.
-- ``use_llm``: optional bounded meta-controller that adjusts coefficients only.
 """
 from __future__ import annotations
 
-import json
-import math
-from pathlib import Path
 from typing import Any, List, Optional
 
 import numpy as np
@@ -110,13 +106,6 @@ class TC_MaOEA(Algorithm):
         wadapt_mode: str = "degenerate_pos",
         degeneracy_frac: float = 0.6,
         degeneracy_ratio: float = 0.15,
-        use_llm: bool = False,
-        llm_interval: int = 20,
-        llm_max_calls: int = 15,
-        llm_temperature: float = 0.9,
-        llm_model_name: Optional[str] = None,
-        llm_model_path: Optional[str | Path] = None,
-        llm_log_path: Optional[str | Path] = None,
         sampling=None,
         seed: Optional[int] = None,
         use_gpu: bool = False,
@@ -173,14 +162,6 @@ class TC_MaOEA(Algorithm):
         self.degeneracy_frac = float(np.clip(degeneracy_frac, 0.0, 1.0))
         self.degeneracy_ratio = float(degeneracy_ratio)
 
-        self.use_llm = bool(use_llm)
-        self.llm_interval = int(max(1, llm_interval))
-        self.llm_max_calls = int(max(0, llm_max_calls))
-        self.llm_temperature = float(np.clip(llm_temperature, 0.0, 1.0))
-        self.llm_model_name = str(llm_model_name) if llm_model_name is not None else None
-        self.llm_model_path = Path(llm_model_path) if llm_model_path is not None else None
-        self.llm_log_path = Path(llm_log_path) if llm_log_path is not None else None
-
         # Internal state
         self.W: Optional[np.ndarray] = None
         self.W_adapt: Optional[np.ndarray] = None
@@ -203,12 +184,6 @@ class TC_MaOEA(Algorithm):
         self.stall_count: int = 0
         self.gen_count: int = 0
 
-        # LLM controller state
-        self.p_norm_boost: float = 0.0
-        self._pending_alpha: Optional[float] = None
-        self.llm_calls: int = 0
-        self.llm_call_history: list[dict[str, Any]] = []
-        self._llm_client = None
 
     def _setup(self, problem: Any, **kwargs: Any) -> None:
         M = int(problem.n_obj)
@@ -712,10 +687,6 @@ class TC_MaOEA(Algorithm):
 
         trial = X[p_base] + (self.eta_T * delta_T + self.eta_N * delta_N)
 
-        if self.p_norm_boost > 0.0 and self.P_N is not None:
-            pulse = rng.normal(0.0, 0.1, size=(N, D)) @ self.P_N.T
-            trial = trial + self.p_norm_boost * pulse
-
         if self.cr < 1.0:
             if hasattr(rng, "random"):
                 mask = rng.random((N, D)) < self.cr
@@ -735,73 +706,6 @@ class TC_MaOEA(Algorithm):
         offspring_X = np.clip(offspring_X, xl, xu)
         return Population.new("X", offspring_X)
 
-    # -- Optional local-GGUF coefficient supervisor -------------------------
-    def _setup_llm(self) -> None:
-        if not self.use_llm:
-            return
-        from core.llm.local_llm import LocalLLMClient
-
-        self._llm_client = LocalLLMClient(
-            temperature=self.llm_temperature,
-            max_tokens=64,
-            force_inprocess=True,
-            model_name=self.llm_model_name,
-            model_path=self.llm_model_path,
-        )
-
-    def _record_llm_call(self, record: dict[str, Any]) -> None:
-        self.llm_call_history.append(record)
-        if self.llm_log_path is None:
-            return
-        self.llm_log_path.parent.mkdir(parents=True, exist_ok=True)
-        with self.llm_log_path.open("a", encoding="utf-8") as log_file:
-            log_file.write(json.dumps(record, sort_keys=True) + "\n")
-
-    def _query_llm_meta_controller(self, t_ratio: float) -> None:
-        if self.llm_calls >= self.llm_max_calls:
-            return
-        if self._llm_client is None:
-            self._setup_llm()
-        payload = {
-            "gen": int(self.gen_count),
-            "t_ratio": round(float(t_ratio), 3),
-            "stagnation": int(self.stall_count),
-            "d_star": int(self.d_star),
-            "eta_T": round(float(self.eta_T), 3),
-            "p_norm": round(float(self.p_norm_boost), 3),
-        }
-        prompt = (
-            f"State: {json.dumps(payload, sort_keys=True)}. "
-            "Output JSON with adjusted parameters: "
-            '{"p_norm": float between 0.0 and 1.0, "alpha": float between 1.0 and 4.0}'
-        )
-        self.llm_calls += 1
-        try:
-            res = self._llm_client.json_call(
-                prompt,
-                system="You are an evolutionary parameter meta-controller. Output ONLY valid JSON.",
-            )
-        except Exception as exc:
-            self._record_llm_call({"call": self.llm_calls, "gen": self.gen_count,
-                                   "status": "exception", "detail": type(exc).__name__})
-            return
-        status = getattr(self._llm_client, "last_call_status", {})
-        if not isinstance(res, dict) or set(res) != {"p_norm", "alpha"}:
-            self._record_llm_call({"call": self.llm_calls, "gen": self.gen_count,
-                                   "status": "rejected", "detail": "schema"})
-            return
-        if not all(isinstance(res.get(k), (int, float)) and math.isfinite(res[k]) for k in ("p_norm", "alpha")):
-            self._record_llm_call({"call": self.llm_calls, "gen": self.gen_count,
-                                   "status": "rejected", "detail": "nonfinite"})
-            return
-        self.p_norm_boost = float(np.clip(float(res["p_norm"]), 0.0, 1.0))
-        self._pending_alpha = float(np.clip(float(res["alpha"]), 1.0, 4.0))
-        self._record_llm_call({"call": self.llm_calls, "gen": self.gen_count,
-                               "status": "accepted", "p_norm": self.p_norm_boost,
-                               "alpha": self._pending_alpha,
-                               "backend": status.get("backend", "unknown"),
-                               "latency_ms": status.get("latency_ms", 0.0)})
-
     def _advance(self, infills: Optional[Population] = None, **kwargs: Any) -> Any:
         if infills is None or len(infills) == 0:
             return
@@ -815,11 +719,7 @@ class TC_MaOEA(Algorithm):
         max_eval = float(getattr(self.termination, "n_max_evals", getattr(self.termination, "n_max_eval", 30000)))
         t_ratio = float(np.clip(curr_eval / max(max_eval, 1.0), 0.0, 1.0))
 
-        if self._pending_alpha is not None:
-            self.alpha = self._pending_alpha
-            self._pending_alpha = None
-        else:
-            self.alpha = float(self.alpha_base)
+        self.alpha = float(self.alpha_base)
 
         if self.env_selection == "epr":
             self.pop = epr_environmental_selection(
@@ -844,8 +744,6 @@ class TC_MaOEA(Algorithm):
 
         self._update_tangent_operators()
         self.gen_count += 1
-        if self.use_llm and self.gen_count % self.llm_interval == 0:
-            self._query_llm_meta_controller(t_ratio)
         self._set_optimum()
 
     def _set_optimum(self) -> None:

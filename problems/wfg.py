@@ -15,6 +15,8 @@ import numpy as np
 from core.tensor.backend import array_copy, get_array_module, hstack, to_device, to_numpy
 from core.tensor.problem import TensorProblem
 
+from problems.many import wfg as _published
+
 
 class _BaseWFG(TensorProblem):
     """Base class for Walking-Fish-Group (WFG) scalable benchmark problems."""
@@ -105,3 +107,17 @@ class WFG4(_BaseWFG):
 
         F = hstack(f)
         return F, None
+
+
+# --- Correcao de resolucao (2026-12-10) -------------------------------------
+# O resolvedor do runner (core/engine/runner.py::_resolve_problem_instance)
+# varre problems/**/*.py e instancia a PRIMEIRA classe cujo nome bate. Para
+# WFG1/WFG2/WFG4 ele encontrava as classes "pure tensors" deste modulo, que nao
+# implementam as transformadas t1..t4/_post do WFG (aqui t1/t2 sao identidade):
+# o resultado era um front degenerado (individuos iguais, objetivo final
+# negativo). O artigo afirma que cada nome denota a formulacao publicada
+# (Huband et al. 2006), portanto reexportamos a implementacao fiel, vendorizada
+# de pymoo em problems/many/wfg.py (k = M-1, l = 10, D = M+9).
+# As classes originais permanecem com o sufixo _TensorLegacy.
+WFG1_TensorLegacy, WFG2_TensorLegacy, WFG4_TensorLegacy = WFG1, WFG2, WFG4
+WFG1, WFG2, WFG4 = _published.WFG1, _published.WFG2, _published.WFG4  # type: ignore[assignment,misc]
