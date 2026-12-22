@@ -33,7 +33,7 @@ from operators.utility_functions.UniformPoint import UniformPoint
 from operators.sampling.lhs import LatinHypercubeSampling
 
 try:
-    from core.nds.gpu_nds import boolean_matrix_nds
+    from core.nds.gpu_nds import boolean_matrix_nds, constrained_ranks, rank_encode
 except Exception:  # pragma: no cover
     boolean_matrix_nds = None
 
@@ -222,9 +222,8 @@ def _get_nadir_point(extreme: np.ndarray, ideal: np.ndarray, worst: np.ndarray,
 def _fronts(F: np.ndarray, backend: str, CV: np.ndarray | None = None) -> list[np.ndarray]:
     if boolean_matrix_nds is not None and backend in {"torch", "cupy", "mlx"}:
         try:
-            F_dev = _device_array(F, backend)
-            CV_dev = None if CV is None else _device_array(np.asarray(CV).reshape(-1, 1), backend)
-            return boolean_matrix_nds(F_dev, CV_dev)
+            ranks = rank_encode(F if CV is None else constrained_ranks(F, CV))
+            return boolean_matrix_nds(_device_array(ranks, backend))
         except Exception:
             pass
     if CV is not None:
@@ -296,7 +295,14 @@ def _environmental_selection(pop: Population, n_survive: int, ref_dirs: np.ndarr
     if norm is None:
         norm = HyperplaneNormalization(F.shape[1])
         norm.ideal_point = np.asarray(zmin, dtype=float).copy()
-    norm.update(F, first)
+    feasible = CV <= 0.0
+    if feasible.all():
+        norm.update(F, first)
+    elif feasible.any():                      # the ideal, extreme and nadir points come from feasible members only
+        norm.update(F[feasible], (np.cumsum(feasible) - 1)[first])
+    else:                                     # nothing feasible yet: normalise this step without storing the points
+        norm = HyperplaneNormalization(F.shape[1])
+        norm.update(F, first)
     selected_fronts: list[np.ndarray] = []
     count = 0
     for front in fronts:
@@ -523,8 +529,11 @@ class NSGA3(Algorithm):
         self.pop = infills if infills is not None else Population.empty()
         if len(self.pop) and self.norm is not None:
             F = _population_objectives(self.pop)
-            self.norm.update(F, _fronts(F, self.array_backend_effective)[0])
-            self.zmin = np.asarray(self.norm.ideal_point, dtype=float).copy()
+            feasible = _population_feasible_mask(self.pop)
+            if feasible.any():
+                F = F[feasible]
+                self.norm.update(F, _fronts(F, self.array_backend_effective)[0])
+            self.zmin = np.min(F, axis=0)
         self._set_optimum()
 
     def _infill(self):

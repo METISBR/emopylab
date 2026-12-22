@@ -10,6 +10,7 @@ __all__ = ["hypervolume", "hv_contributions"]
 def _nondominated(P: np.ndarray) -> np.ndarray:
     if len(P) < 2:
         return P
+    P = np.unique(P, axis=0)                         # a repeated point adds no volume, only recursion
     keep = np.ones(len(P), bool)
     for i in range(len(P)):
         if keep[i]:

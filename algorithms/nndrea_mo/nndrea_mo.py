@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from algorithms.community_utils.base import LoopAlgorithm, cons, crowding, first_front, ga_half, nd_sort, objs, tournament
+from algorithms.community_utils.base import LoopAlgorithm, cons, crowding, first_front, ga_half, nd_sort, objs, reference_point, tournament
 from algorithms.hype.hype import cal_hv
 from algorithms.moea_dd.moea_dd import update_front
 from core.population import Population
@@ -71,7 +71,7 @@ def fcn_forward(W, instance, s_list):
 
 
 def _cal_hv_contrib(F, rng):
-    return cal_hv(F, F.max(axis=0) * 1.1, 1, 10000, rng)
+    return cal_hv(F, reference_point(F, 0.1), 1, 10000, rng)
 
 
 class NNDREAMO(LoopAlgorithm):

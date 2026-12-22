@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from algorithms.community_utils.base import LoopAlgorithm, crowding, decs, first_front, objs, tournament
+from algorithms.community_utils.base import LoopAlgorithm, constriction, crowding, decs, first_front, objs, tournament
 from core.population import Population
 
 ALGORITHM_FLAGS = {'SMPSO': {'integer', 'multi', 'real'}}
@@ -53,8 +53,7 @@ class SMPSO(LoopAlgorithm):
         r1, r2 = rng.random((N, 1)), rng.random((N, 1))
         C1, C2 = rng.uniform(1.5, 2.5, (N, 1)), rng.uniform(1.5, 2.5, (N, 1))
         vel = W * V + C1 * r1 * (P - X) + C2 * r2 * (G - X)
-        phi = np.maximum(4.0, C1 + C2)
-        vel = vel * 2.0 / np.abs(2.0 - phi - np.sqrt(phi ** 2 - 4.0 * phi))
+        vel = vel * constriction(C1 + C2)
         delta = (upper - lower) / 2.0
         vel = np.maximum(np.minimum(vel, delta), -delta)
         dec = X + vel

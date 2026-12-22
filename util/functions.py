@@ -21,7 +21,10 @@ def load_function(name):
     elif name in ("calc_2nn", "calc_2nn_fast"):
         from operators.survival.rank_and_crowding.metrics import calc_2nn_fast
         return calc_2nn_fast
-    elif name in ("calc_pcd", "calc_crowding_distance"):
+    elif name == "calc_pcd":
+        from operators.survival.rank_and_crowding.metrics import calc_pcd
+        return calc_pcd
+    elif name == "calc_crowding_distance":
         from operators.survival.rank_and_crowding.metrics import calc_crowding_distance
         return calc_crowding_distance
     elif name in ("calc_perpendicular_distance", "perpendicular_distance"):

@@ -11,6 +11,29 @@ from core.tensor.backend import to_numpy
 _TILE_BUDGET = 2 ** 26
 
 
+def rank_encode(F: np.ndarray) -> np.ndarray:
+    """Replace each column by the position of its values. Dominance only depends on order, so single precision
+    devices then compare small integers instead of rounded objectives."""
+    F = np.asarray(F, dtype=float)
+    if F.size == 0 or np.isnan(F).any():
+        return F
+    return np.column_stack([np.unique(column, return_inverse=True)[1] for column in F.T]).astype(float)
+
+
+def constrained_ranks(F: np.ndarray, violation: np.ndarray) -> np.ndarray:
+    """Objectives whose plain dominance is the constrained one: infeasible rows come after every feasible row,
+    ordered by total violation. Ranks are used because ``max(F) + violation`` loses a small violation."""
+    F, violation = np.asarray(F, dtype=float), np.asarray(violation, dtype=float).reshape(-1)
+    infeasible = violation > 0
+    if not infeasible.any():
+        return F
+    out = np.empty_like(F)
+    if not infeasible.all():
+        out[~infeasible] = rank_encode(F[~infeasible])
+    out[infeasible] = len(F) + np.unique(violation[infeasible], return_inverse=True)[1][:, None]
+    return out
+
+
 def _numpy_dom_matrix(F: np.ndarray, CV: np.ndarray | None, feas_tol: float = 1e-8) -> np.ndarray:
     le = F[:, None, :] <= F[None, :, :]
     lt = F[:, None, :] < F[None, :, :]

@@ -35,7 +35,7 @@ __all__ = [
     "LoopAlgorithm", "Terminated",
     "decs", "objs", "cons", "cv",
     "tournament", "roulette", "nd_sort", "crowding", "uniform_point",
-    "ga", "ga_half", "de", "pso",
+    "ga", "ga_half", "de", "de_rand_1_bin", "pso", "constriction", "reference_point",
     "pdist2", "sort_rows_rank", "angle_matrix", "first_front",
     "sde_distance", "truncate_lexi", "cosine_distance", "dominance_matrix",
     "normalization", "first_index_reaching", "velocity", "neighbors_of", "stm_select", "grid_locations", "kmeans", "unique_individuals", "chebyshev_dist", "adds", "gde3_selection", "gradient_direction", "polynomial_mutation",
@@ -115,6 +115,35 @@ def ga_half(problem, parents, params=None, rng=None) -> np.ndarray:
 
 def de(problem, p1, p2, p3, params=None, rng=None) -> np.ndarray:
     return np.asarray(OperatorDE(problem, np.asarray(p1), np.asarray(p2), np.asarray(p3), params, rng=rng), dtype=float)
+
+
+def de_rand_1_bin(problem, X, CR, F, proM=0.0, disM=20.0, rng=None) -> np.ndarray:
+    """DE/rand/1/bin (Storn and Price, 1997): the mutant uses three different members, none of them the target, and at
+    least one variable comes from the mutant."""
+    X = np.asarray(X, dtype=float)
+    n, D = X.shape
+    if n < 4:
+        r = rng.integers(0, n, size=(n, 3))
+    else:
+        r = np.array([rng.permutation(n - 1)[:3] for _ in range(n)])
+        r += r >= np.arange(n)[:, None]
+    mutant = de(problem, X[r[:, 0]], X[r[:, 1]], X[r[:, 2]], (1.0, F, 0.0, disM), rng=rng)
+    take = rng.random((n, D)) < CR
+    take[np.arange(n), rng.integers(0, D, size=n)] = True
+    trial = np.where(take, mutant, X)
+    return de(problem, trial, trial, trial, (0.0, 0.0, proM, disM), rng=rng) if proM > 0 else trial
+
+
+def constriction(phi) -> np.ndarray:
+    """Constriction factor of SMPSO (Nebro et al., 2009, Eq. 3-4): negative above ``phi = 4`` and 1 otherwise."""
+    phi = np.asarray(phi, dtype=float)
+    return np.where(phi > 4.0, 2.0 / (2.0 - phi - np.sqrt(np.maximum(phi * phi - 4.0 * phi, 0.0))), 1.0)
+
+
+def reference_point(F, margin: float) -> np.ndarray:
+    """Point beyond the worst objectives by a fraction of their range, valid for objectives of any sign."""
+    span = np.ptp(F, axis=0)
+    return F.max(axis=0) + margin * np.where(span > 0, span, 1.0)
 
 
 def pso(problem, particle, pbest, gbest, w: float = 0.4, rng=None):

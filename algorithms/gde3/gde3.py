@@ -18,7 +18,7 @@ from util.optimum import filter_optimum
 
 from operators.utility_functions.CrowdingDistance import CrowdingDistance
 from operators.utility_functions.NDSort import NDSort
-from operators.utility_functions.OperatorDE import OperatorDE
+from algorithms.community_utils.base import de_rand_1_bin
 
 
 ALGORITHM_FLAGS = {
@@ -44,7 +44,7 @@ def _constraint_matrix(pop: Population) -> np.ndarray:
     g = np.asarray(g, dtype=float)
     if g.ndim == 1:
         g = g[:, None]
-    return g
+    return np.maximum(g, 0.0)                   # only violations are compared, not the slack
 
 
 def _is_feasible(cons: np.ndarray) -> np.ndarray:
@@ -161,21 +161,7 @@ class GDE3(Algorithm):
 
     def _infill(self):
         rng = _rng_from_algo(self)
-        n = len(self.pop)
-        idx2 = rng.integers(0, n, size=n)
-        idx3 = rng.integers(0, n, size=n)
-
-        X1 = self.pop.get("X")
-        X2 = X1[idx2]
-        X3 = X1[idx3]
-        Xoff = OperatorDE(
-            self.problem,
-            X1,
-            X2,
-            X3,
-            Parameter=[self.CR, self.F, self.proM, self.disM],
-            rng=rng,
-        )
+        Xoff = de_rand_1_bin(self.problem, self.pop.get("X"), self.CR, self.F, self.proM, self.disM, rng=rng)
         return Population.new("X", np.asarray(Xoff, dtype=float))
 
     def _advance(self, infills=None, **kwargs):

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from algorithms.community_utils.base import LoopAlgorithm, decs, ga, nd_sort, objs, tournament
+from algorithms.community_utils.base import LoopAlgorithm, decs, ga, nd_sort, objs, reference_point, tournament
 from core.population import Population
 
 ALGORITHM_FLAGS = {'HypE': {'binary', 'integer', 'label', 'many', 'multi', 'permutation', 'real'}}
@@ -78,7 +78,7 @@ class HypE(LoopAlgorithm):
         self.n_sample = int(nSample)
 
     def start(self):
-        self.ref = np.zeros(self.M) + objs(self.pop).max(axis=0) * 1.2
+        self.ref = reference_point(objs(self.pop), 0.2)
 
     def step(self):
         fit = cal_hv(objs(self.pop), self.ref, self.N, self.n_sample, self.rng)

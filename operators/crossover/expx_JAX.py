@@ -15,7 +15,7 @@ from util.misc import crossover_mask, row_at_least_once_true
 
 @default_random_state
 def mut_exp(n_matings, n_var, prob, at_least_once=True, random_state=None):
-    assert len(prob) == n_matings
+    prob = np.broadcast_to(np.asarray(prob, dtype=float), (n_matings,))
     M = np.full((n_matings, n_var), False)
     s = random_state.integers(0, n_var, size=n_matings)
     for i in range(n_matings):

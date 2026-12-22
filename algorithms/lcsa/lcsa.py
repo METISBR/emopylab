@@ -11,7 +11,7 @@ from __future__ import annotations
 import numpy as np
 
 from algorithms.community_utils import nsga3_ref
-from algorithms.community_utils.base import LoopAlgorithm, adds, cons, crowding, decs, ga, nd_sort, objs, tournament, uniform_point
+from algorithms.community_utils.base import LoopAlgorithm, adds, cons, constriction, crowding, decs, ga, nd_sort, objs, tournament, uniform_point
 from core.population import Population
 
 ALGORITHM_FLAGS = {'LCSA': {'integer', 'large', 'many', 'multi', 'real'}}
@@ -58,8 +58,7 @@ def _smpso_move(rng, X, V, Pb, Gb, lower, upper):
     r1, r2 = np.repeat(rng.random((N, 1)), D, axis=1), np.repeat(rng.random((N, 1)), D, axis=1)
     C1, C2 = np.repeat(rng.uniform(1.5, 2.5, (N, 1)), D, axis=1), np.repeat(rng.uniform(1.5, 2.5, (N, 1)), D, axis=1)
     off_v = W * V + C1 * r1 * (Pb - X) + C2 * r2 * (Gb - X)
-    phi = np.maximum(4, C1 + C2)
-    off_v = off_v * 2 / np.abs(2 - phi - np.sqrt(phi ** 2 - 4 * phi))
+    off_v = off_v * constriction(C1 + C2)
     delta = np.tile((upper - lower) / 2, (N, 1))
     off_v = np.maximum(np.minimum(off_v, delta), -delta)
     off_x = X + off_v

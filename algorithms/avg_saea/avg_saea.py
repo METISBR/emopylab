@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from algorithms.community_utils.base import LoopAlgorithm, crowding, decs, nd_sort, objs, tournament
+from algorithms.community_utils.base import LoopAlgorithm, crowding, decs, nd_sort, objs, reference_point, tournament
 from algorithms.community_utils.surrogates import RBFExact
 from core.population import Population
 
@@ -59,7 +59,7 @@ def _cos_truncation(F, K, rng):
 
 
 def _mc_hv(F, rng, n=10000):
-    ref = F.max(0) * 1.1
+    ref = reference_point(F, 0.1)
     F = F[~np.any(F > ref, axis=1)]
     lo = F.min(0)
     S = lo + rng.random((n, F.shape[1])) * (ref - lo)

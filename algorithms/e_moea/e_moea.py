@@ -54,19 +54,22 @@ def _update_archive(archive: Population, offspring, epsilon: float) -> Populatio
     child_grid = np.floor((off_f - np.min(Aobj, axis=0)) / epsilon)
     arch_grid = np.floor((Aobj - np.min(Aobj, axis=0)) / epsilon)
 
-    if np.any(np.all(arch_grid <= child_grid[None, :], axis=1)):
+    same_box = np.all(arch_grid == child_grid[None, :], axis=1)
+    if np.any(np.all(arch_grid <= child_grid[None, :], axis=1) & ~same_box):
         return archive
 
-    dominate = np.where(np.all(child_grid[None, :] <= arch_grid, axis=1))[0]
+    dominate = np.where(np.all(child_grid[None, :] <= arch_grid, axis=1) & ~same_box)[0]
     if dominate.size:
         keep = np.ones(len(archive), dtype=bool)
         keep[dominate] = False
         return Population.merge(archive[np.where(keep)[0]], Population.create(offspring))
 
-    same = np.where(np.all(arch_grid == child_grid[None, :], axis=1))[0]
+    same = np.where(same_box)[0]
     if same.size:
         B = child_grid * epsilon + np.min(Aobj, axis=0)
-        if np.linalg.norm(off_f - B) < np.linalg.norm(Aobj[int(same[0])] - B):
+        old = Aobj[int(same[0])]
+        better = np.all(off_f <= old) and np.any(off_f < old)
+        if better or (not np.all(old <= off_f) and np.linalg.norm(off_f - B) < np.linalg.norm(old - B)):
             archive = archive.copy()
             archive[int(same[0])] = offspring
         return archive

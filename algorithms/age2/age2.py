@@ -70,8 +70,9 @@ def _normalize(front):
             a = 1.0 / np.linalg.solve(front[extreme], np.ones(n))
     except np.linalg.LinAlgError:
         a = np.full(n, np.nan)
-    if np.any(np.isnan(a)):
+    if not np.all(np.isfinite(a)) or np.any(a <= 0):
         a = front.max(axis=0)
+        a = np.where(a > 0, a, 1.0)
     with np.errstate(all="ignore"):
         front = front / a
     return front - front.min(axis=0), extreme

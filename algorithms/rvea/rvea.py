@@ -19,7 +19,6 @@ from core.survival import Survival
 from operators.crossover.sbx import SBX
 from operators.mutation.pm import PolynomialMutation
 from operators.sampling.lhs import LatinHypercubeSampling
-from util.ref_dirs import get_reference_directions
 
 __all__ = [
     "RVEA",
@@ -36,17 +35,20 @@ def _cosine_similarity_matrix(A: np.ndarray, B: np.ndarray) -> np.ndarray:
 
 
 class RVEASurvival(Survival):
-    """Angle-penalized distance (APD) based environmental selection for RVEA."""
+    """Angle-penalized distance (APD) selection: at most one survivor per reference vector.
+
+    A subpopulation with feasible members keeps the one with the smallest APD; otherwise it keeps the member with the
+    smallest constraint violation."""
 
     def __init__(self, ref_dirs: np.ndarray, alpha: float = 2.0) -> None:
-        super().__init__(filter_infeasible=True)
+        super().__init__(filter_infeasible=False)
         self.ref_dirs = np.asarray(ref_dirs, dtype=float)
         self.alpha = float(alpha)
 
-        # Precompute acute angles between reference vectors
+        # Smallest angle between each reference vector and the others
         cos_vv = _cosine_similarity_matrix(self.ref_dirs, self.ref_dirs)
-        np.fill_diagonal(cos_vv, 0.0)
-        self.gamma = np.maximum(np.min(np.arccos(np.clip(cos_vv, -1.0, 1.0)), axis=1), 1e-12)
+        np.fill_diagonal(cos_vv, -1.0)
+        self.gamma = np.maximum(np.min(np.arccos(cos_vv), axis=1), 1e-12)
 
     def _do(
         self,
@@ -58,50 +60,25 @@ class RVEASurvival(Survival):
         z_min: np.ndarray | None = None,
         **kwargs: Any,
     ) -> Population:
-        if n_survive is None or len(pop) <= n_survive:
-            return pop
-
         F = np.asarray(pop.get("F"), dtype=float)
-        N, M = F.shape
+        M = F.shape[1]
+        G = pop.get("G") if problem is not None and problem.has_constraints() else None
+        if G is None:
+            violation = np.zeros(len(F))
+        else:
+            violation = np.maximum(np.asarray(G, dtype=float).reshape(len(F), -1), 0.0).sum(axis=1)
 
-        if z_min is None:
-            z_min = np.min(F, axis=0)
-
-        # Objective translation
-        F_trans = F - z_min[None, :]
-
-        # Calculate angles between translated objective vectors and reference vectors
-        cos_angles = _cosine_similarity_matrix(F_trans, self.ref_dirs)
-        angles = np.arccos(np.clip(cos_angles, -1.0, 1.0))
-
-        # Associate each individual with its nearest reference vector
+        F_trans = F - (np.min(F, axis=0) if z_min is None else z_min)
+        angles = np.arccos(_cosine_similarity_matrix(F_trans, self.ref_dirs))
         associations = np.argmin(angles, axis=1)
+        own_angle = angles[np.arange(len(F)), associations]
+        # APD: (1 + M (t / t_max)^alpha angle / gamma) ||F||
+        apd = (1.0 + M * theta ** self.alpha * own_angle / self.gamma[associations]) * np.linalg.norm(F_trans, axis=1)
 
-        survivor_indices = []
-
-        for k in range(len(self.ref_dirs)):
-            ind_idx = np.where(associations == k)[0]
-            if len(ind_idx) == 0:
-                continue
-
-            # APD calculation: (1 + M * (t/t_max)^alpha * (theta_k / gamma_k)) * ||F_trans||
-            sub_angles = angles[ind_idx, k]
-            f_norms = np.linalg.norm(F_trans[ind_idx], axis=1)
-
-            apd = (1.0 + M * (theta ** self.alpha) * (sub_angles / self.gamma[k])) * f_norms
-            best_ind = ind_idx[np.argmin(apd)]
-            survivor_indices.append(int(best_ind))
-
-        # If more or fewer than n_survive:
-        if len(survivor_indices) > n_survive:
-            survivor_indices = survivor_indices[:n_survive]
-        elif len(survivor_indices) < n_survive:
-            remaining = list(set(range(len(pop))) - set(survivor_indices))
-            if remaining:
-                needed = n_survive - len(survivor_indices)
-                survivor_indices.extend(remaining[:needed])
-
-        return pop[np.array(survivor_indices, dtype=int)]
+        # Feasible members first, by APD; infeasible ones after them, by violation; the first of each vector survives.
+        order = np.lexsort((np.where(violation > 0, violation, apd), violation > 0))
+        _, first = np.unique(associations[order], return_index=True)
+        return pop[order[first]]
 
 
 class RVEA(Algorithm):
@@ -115,6 +92,7 @@ class RVEA(Algorithm):
         ref_dirs: Optional[np.ndarray] = None,
         pop_size: int | None = None,
         alpha: float = 2.0,
+        fr: float = 0.1,
         sampling=None,
         selection=None,
         crossover=None,
@@ -127,6 +105,7 @@ class RVEA(Algorithm):
         self.ref_dirs = ref_dirs
         self.pop_size = pop_size
         self.alpha = float(alpha)
+        self.fr = float(fr)
         if sampling is None:
             self.sampling = LatinHypercubeSampling()
         elif isinstance(sampling, (np.ndarray, Population, list)):
@@ -157,26 +136,26 @@ class RVEA(Algorithm):
             mutation=self.mutation,
             eliminate_duplicates=self.dup_elim,
         )
-        self.z_min: Optional[np.ndarray] = None
+        self.V0: Optional[np.ndarray] = None
+        self._adaptations: int = 0
         self._max_iter_estimate: int = 250
 
     def _setup(self, problem: Any, **kwargs: Any) -> None:
         if self.ref_dirs is None:
             n_obj = int(getattr(problem, "n_obj", 3))
             target_pop = int(self.pop_size if self.pop_size is not None else 100)
-            try:
-                from util.ref_dirs import get_reference_directions
-                self.ref_dirs = get_reference_directions("mud", n_obj=n_obj, n_points=target_pop)
-            except Exception:
-                from operators.utility_functions.UniformPoint import UniformPoint
-                generated_ref_dirs, _ = UniformPoint(target_pop, n_obj)
-                self.ref_dirs = np.asarray(generated_ref_dirs, dtype=float)
+            # Simplex-lattice design of the paper: it contains the extreme vectors and sets the population size.
+            from operators.utility_functions.UniformPoint import UniformPoint
+            self.ref_dirs = np.asarray(UniformPoint(target_pop, n_obj)[0], dtype=float)
+            self.pop_size = len(self.ref_dirs)
         else:
             self.ref_dirs = np.asarray(self.ref_dirs, dtype=float)
 
         if self.pop_size is None:
             self.pop_size = len(self.ref_dirs)
         self.pop_size = int(max(2, self.pop_size))
+        self.V0 = np.copy(self.ref_dirs)
+        self._adaptations = 0
 
         if self.selection is None:
             from operators.selection.tournament import TournamentSelection
@@ -198,8 +177,6 @@ class RVEA(Algorithm):
 
     def _initialize_advance(self, infills: Population = None, **kwargs: Any) -> None:
         self.pop = infills if infills is not None else Population.empty()
-        F = np.asarray(self.pop.get("F"), dtype=float)
-        self.z_min = np.min(F, axis=0)
         self._set_optimum()
 
     def _infill(self) -> Population:
@@ -212,25 +189,42 @@ class RVEA(Algorithm):
             random_state=self.random_state,
         )
 
+    def progress(self) -> float:
+        """Fraction ``t / t_max`` of the budget already used, in evaluations or in generations."""
+        max_evals = getattr(self.termination, "n_max_evals", None)
+        if max_evals and np.isfinite(max_evals):
+            return min(1.0, float(self.evaluator.n_eval) / float(max_evals))
+        max_gen = getattr(self.termination, "n_max_gen", None)
+        if not max_gen or not np.isfinite(max_gen):
+            max_gen = self._max_iter_estimate
+        # ``n_iter`` counts the generations already finished; the one in progress is the next.
+        return min(1.0, (float(self.n_iter or 0) + 1.0) / float(max_gen))
+
+    def _select(self, merged: Population, t: float) -> Population:
+        survivors = self.survival.do(self.problem, merged, n_survive=len(merged), theta=t)
+        if len(survivors) < 2:                    # mating needs two parents
+            survivors = Population.merge(survivors, survivors)
+        return survivors
+
+    def _adapt(self, t: float) -> None:
+        """Rescale the initial vectors to the range of the objectives, once every ``fr`` of the run (Algorithm 3)."""
+        due = int(t / self.fr + 1e-9)
+        if due <= self._adaptations:
+            return
+        self._adaptations = due
+        F = np.asarray(self.pop.get("F"), dtype=float)
+        V = self.V0 * np.maximum(np.ptp(F, axis=0), 1e-6)
+        self.ref_dirs = V / np.linalg.norm(V, axis=1, keepdims=True)
+        self._update_survival()
+
+    def _update_survival(self) -> None:
+        if isinstance(self.survival, RVEASurvival):
+            self.survival = RVEASurvival(self.ref_dirs, alpha=self.alpha)
+
     def _advance(self, infills: Optional[Population] = None, **kwargs: Any) -> None:
         if infills is None or len(infills) == 0:
             return
-
-        F_off = np.asarray(infills.get("F"), dtype=float)
-        self.z_min = np.minimum(self.z_min, np.min(F_off, axis=0))
-
-        merged = Population.merge(self.pop, infills)
-        
-        # Calculate search progress theta in [0, 1]
-        n_iter = self.n_iter or 1
-        n_max = self.termination.n_max_gen if hasattr(self.termination, "n_max_gen") else self._max_iter_estimate
-        theta = min(1.0, float(n_iter) / float(max(1, n_max)))
-
-        self.pop = self.survival.do(
-            self.problem,
-            merged,
-            n_survive=self.pop_size,
-            theta=theta,
-            z_min=self.z_min,
-        )
+        t = self.progress()
+        self.pop = self._select(Population.merge(self.pop, infills), t)
+        self._adapt(t)
         self._set_optimum()

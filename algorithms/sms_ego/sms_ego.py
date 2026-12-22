@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from algorithms.community_utils.base import LoopAlgorithm, decs, ga, nd_sort, objs
+from algorithms.community_utils.base import LoopAlgorithm, decs, ga, nd_sort, objs, reference_point
 from algorithms.community_utils.dace import DaceModel, norm_cdf
 from core.population import Population
 
@@ -36,7 +36,7 @@ def _contribution(rng, nleft, P, ypot):
     c = 1 - 1 / 2 ** M
     eps = (P.max(axis=0) - P.min(axis=0)) / len(P) + c * nleft / 500
     Pe = P - eps
-    ref = P.max(axis=0) * 1.1
+    ref = reference_point(P, 0.1)
     hv_sum = _cal_hv(rng, P, ref) if M > 2 else 0.0
     fit = np.zeros(len(ypot))
     for i, y in enumerate(ypot):

@@ -12,13 +12,15 @@ ALGORITHM_FLAGS = {"CTAEA": {"multi", "many", "real", "integer", "binary", "labe
 
 
 def _regions(f, w):
-    """For each row the norm of f is common to all cosine comparisons."""
+    """Subregion of each row, from the angle of its normalised objectives (Eq. 7 and 8 of the paper)."""
+    ideal, span = f.min(axis=0), np.ptp(f, axis=0)
+    f = (f - ideal) / np.where(span > 0, span, 1.0)
     return np.argmax(f @ (w / np.linalg.norm(w, axis=1, keepdims=True)).T, axis=1)
 
 
-def _distance(f, w):
-    weights = np.maximum(w[_regions(f, w)], 1e-12)
-    return np.max((f - f.min(axis=0)) / weights, axis=1)
+def _distance(f, w, regions, ideal):
+    """Tchebycheff value of each row for the weight of its subregion (Eq. 11)."""
+    return np.max((f - ideal) / np.maximum(w[regions], 1e-12), axis=1)
 
 
 def convergence_archive(pool, w):
@@ -31,23 +33,25 @@ def convergence_archive(pool, w):
     if len(feasible) < n:
         infeasible = pool[violation > 0]
         v = violation[violation > 0]
-        rank = nd_sort(np.column_stack((v, _distance(objs(infeasible), w))))[0]
+        f = objs(infeasible)
+        rank = nd_sort(np.column_stack((v, _distance(f, w, _regions(f, w), f.min(axis=0)))))[0]
         take = np.lexsort((v, rank))[:n - len(feasible)]
         return Population.merge(feasible, infeasible[take])
 
     rank, last = nd_sort(objs(feasible), n_sort=n)
     archive = feasible[np.argsort(rank, kind="stable")[:np.count_nonzero(rank <= last)]]
-    while len(archive) > n:
-        f = objs(archive)
-        span = np.ptp(f, axis=0)
-        regions = _regions((f - f.min(axis=0)) / np.where(span > 0, span, 1.0), w)
-        crowded = np.flatnonzero(regions == np.bincount(regions).argmax())
-        dist = cdist(f[crowded], f[crowded])
-        dist[dist == 0] = np.inf
-        neighbours = crowded[np.where(dist == dist.min())[1]]
-        worst = neighbours[_distance(f[neighbours], w).argmax()]
-        archive = archive[np.arange(len(f)) != worst]
-    return archive
+    f = objs(archive)
+    regions = _regions(f, w)
+    value = _distance(f, w, regions, f.min(axis=0))
+    dist = cdist(f, f)
+    np.fill_diagonal(dist, np.inf)
+    alive = np.ones(len(f), dtype=bool)
+    while alive.sum() > n:
+        crowded = np.flatnonzero(alive & (regions == np.bincount(regions[alive]).argmax()))
+        nearest = dist[np.ix_(crowded, crowded)].min(axis=1)
+        closest = crowded[nearest == nearest.min()]
+        alive[closest[value[closest].argmax()]] = False
+    return archive[alive]
 
 
 def diversity_archive(ca, pool, w):
@@ -55,6 +59,7 @@ def diversity_archive(ca, pool, w):
     counts = np.bincount(_regions(objs(ca), w), minlength=len(w))
     f = objs(pool)
     regions = _regions(f, w)
+    value = _distance(f, w, regions, f.min(axis=0))
     target = min(len(w), len(pool))
     selected = []
     quota = 0
@@ -66,7 +71,7 @@ def diversity_archive(ca, pool, w):
                 if not len(local):
                     break
                 best = local[nd_sort(f[local], n_sort=1)[0] == 1]
-                item = best[_distance(f[best], w).argmin()]
+                item = best[value[best].argmin()]
                 selected.append(item)
                 regions[item] = -1
                 if len(selected) == target:

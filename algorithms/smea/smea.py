@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from algorithms.community_utils.base import LoopAlgorithm, decs, de, nd_sort, objs
+from algorithms.community_utils.base import LoopAlgorithm, de, decs, nd_sort, objs, reference_point
 from algorithms.hype.hype import cal_hv
 from algorithms.moea_dd.moea_dd import update_front
 from core.population import Population
@@ -72,7 +72,7 @@ class SMEA(LoopAlgorithm):
                 for i in range(1, N - 1):
                     delta[rank[i]] = (F[rank[i + 1], 0] - F[rank[i], 0]) * (F[rank[i - 1], 1] - F[rank[i], 1])
             elif N > 1:
-                delta = cal_hv(F, F.max(axis=0) * 1.1, 1, 10000, self.rng)
+                delta = cal_hv(F, reference_point(F, 0.1), 1, 10000, self.rng)
             worst = int(np.argmin(delta))
         front = update_front(F, front, worst)
         return pop[np.arange(N) != worst], front
