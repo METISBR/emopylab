@@ -13,6 +13,7 @@ IEEE Transactions on Evolutionary Computation, 2015, 19(6): 838-856.
 import numpy as np
 
 from core.problem import Problem
+from problems.multi._fronts import uniform_simplex as _uniform_simplex
 
 
 _MINF1 = 0.2807753191
@@ -25,16 +26,6 @@ def _as_2d(x):
     return arr
 
 
-def _uniform_simplex(n: int, m: int, seed: int = 1) -> np.ndarray:
-    n = max(2, int(n))
-    if m == 2:
-        x = np.linspace(0.0, 1.0, n)
-        return np.column_stack([x, 1.0 - x])
-    rng = np.random.default_rng(seed)
-    w = rng.random((n, m))
-    return w / np.maximum(np.sum(w, axis=1, keepdims=True), 1e-30)
-
-
 class _BaseIMMOEA(Problem):
     _IDX = 1
 
@@ -45,7 +36,10 @@ class _BaseIMMOEA(Problem):
         m = max(2, m)
         d = 30 if n_var is None else int(n_var)
         d = max(m, d)
-        super().__init__(n_var=d, n_obj=m, xl=0.0, xu=1.0, vtype=float, **kwargs)
+        xu = np.ones(d)
+        if idx in {9, 10}:
+            xu[1:] = 10.0
+        super().__init__(n_var=d, n_obj=m, xl=np.zeros(d), xu=xu, vtype=float, **kwargs)
 
     def _eval_t_a(self, x: np.ndarray) -> np.ndarray:
         d = self.n_var

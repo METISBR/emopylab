@@ -13,19 +13,7 @@ IEEE Transactions on Evolutionary Computation, 2019, 23(5): 870-884.
 
 import numpy as np
 from core.problem import Problem
-
-
-def _uniform_simplex(n: int, m: int, seed: int = 1) -> np.ndarray:
-    n = max(1, int(n))
-    m = max(1, int(m))
-    if m == 1:
-        return np.ones((n, 1))
-    if m == 2:
-        x = np.linspace(0.0, 1.0, n)
-        return np.column_stack([x, 1.0 - x])
-    rng = np.random.default_rng(seed)
-    w = rng.random((n, m))
-    return w / np.maximum(np.sum(w, axis=1, keepdims=True), 1e-30)
+from problems.multi._fronts import uniform_simplex as _uniform_simplex
 
 
 class _BaseDOC(Problem):
@@ -51,7 +39,7 @@ class DOC1(_BaseDOC):
         g = 5.3578547 * x[:, 3] ** 2 + 0.8356891 * x[:, 1] * x[:, 5] + 37.293239 * x[:, 1] - 40792.141 + 30665.5386717834 + 1.0
 
         f1 = x[:, 0]
-        f2 = g * (1.0 - np.sqrt(f1) / np.maximum(g, 1e-30))
+        f2 = g - np.sqrt(f1)
 
         c1 = np.maximum(-(f1**2 + f2**2 - 1.0), 0.0)
         c2 = 85.334407 + 0.0056858 * x[:, 2] * x[:, 5] + 0.0006262 * x[:, 1] * x[:, 4] - 0.0022053 * x[:, 3] * x[:, 5] - 92.0
@@ -100,7 +88,7 @@ class DOC2(_BaseDOC):
         g = (g_temp - 32.6555929502) + 1.0
 
         f1 = x[:, 0]
-        f2 = g * (1.0 - np.power(np.maximum(f1, 0.0), 1.0 / 3.0) / np.maximum(g, 1e-30))
+        f2 = g - np.power(np.maximum(f1, 0.0), 1.0 / 3.0)
 
         c1 = np.maximum(-(np.sqrt(np.maximum(f1, 0.0)) + f2 - 1.0), 0.0)
         d1_1 = np.maximum((f1 - 1.0 / 8.0) ** 2 + (f2 - 1.0 + np.sqrt(1.0 / 8.0)) ** 2 - 0.15**2, 0.0)
@@ -156,7 +144,7 @@ class DOC3(_BaseDOC):
         g = (g_temp + 400.0551) + 1.0
 
         f1 = x[:, 0]
-        f2 = g * (1.0 - f1 / np.maximum(g, 1e-30))
+        f2 = g - f1
 
         s2 = np.sqrt(2.0)
         c1 = np.maximum(-(f1**2 + f2**2 - 1.0), 0.0)
@@ -203,7 +191,7 @@ class DOC4(_BaseDOC):
         g = g_temp - 680.6300573745 + 1.0
 
         f1 = x[:, 0]
-        f2 = g * (1.0 - np.sqrt(f1) / np.maximum(g, 1e-30))
+        f2 = g - np.sqrt(f1)
 
         c1 = np.maximum(-(f1 + f2 - 1.0), 0.0)
         c2 = np.maximum(-(f1 + f2 - 1.0 - np.abs(np.sin(10.0 * np.pi * (f1 - f2 + 1.0)))), 0.0)
@@ -232,7 +220,7 @@ class DOC5(_BaseDOC):
         g = (x[:, 1] - 193.724510070035) + 1.0
 
         f1 = x[:, 0]
-        f2 = g * (1.0 - np.sqrt(f1) / np.maximum(g, 1e-30))
+        f2 = g - np.sqrt(f1)
 
         c1 = np.maximum(-(f1 + f2 - 1.0), 0.0)
         c2 = np.maximum(-(f1 + f2 - 1.0 - np.abs(np.sin(10.0 * np.pi * (f1 - f2 + 1.0)))), 0.0)
@@ -282,7 +270,7 @@ class DOC6(_BaseDOC):
         g = g_temp - 24.3062090681 + 1.0
 
         f1 = x[:, 0]
-        f2 = g * (1.0 - np.sqrt(f1) / np.maximum(g, 1e-30))
+        f2 = g - np.sqrt(f1)
 
         c1 = np.maximum(-(f1 + f2 - 1.0), 0.0)
         c2 = np.maximum(-(f1 - 0.5) * (f1 + f2 - 1.0 - np.abs(np.sin(10.0 * np.pi * (f1 - f2 + 1.0)))), 0.0)
@@ -321,7 +309,7 @@ class DOC7(_BaseDOC):
         g = g_temp + 47.7648884595 + 1.0
 
         f1 = x[:, 0]
-        f2 = g * (1.0 - np.sqrt(f1) / np.maximum(g, 1e-30))
+        f2 = g - np.sqrt(f1)
 
         c1 = np.maximum(-(f1 + f2 - 1.0), 0.0)
         c2 = np.maximum(-(f1 - 0.5) * (f1 + f2 - 1.0 - np.abs(np.sin(10.0 * np.pi * (f1 - f2 + 1.0)))), 0.0)

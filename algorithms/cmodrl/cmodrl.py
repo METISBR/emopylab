@@ -163,6 +163,9 @@ class CMODRL(LoopAlgorithm):
         op = 1 if q1 > q2 else 2 if q1 < q2 else int(self.rng.integers(1, 3))
         return fe, op
 
+    def finish(self):
+        self.pop = self.A
+
     def step(self):
         rng, N = self.rng, self.N
         self.g += 1
@@ -216,4 +219,4 @@ class CMODRL(LoopAlgorithm):
             self.pop_data = self.pop_data[100:]
         if self.built and g % 200 == 0:
             self._train_models(update=True)
-        self.pop = self.A if self.FE >= self.max_FE else self.P1
+        self.pop = self.P1

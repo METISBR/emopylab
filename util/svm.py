@@ -1,8 +1,53 @@
-"""Binary soft-margin SVM solved by SMO (no extra packages), shared by problems and algorithms."""
+"""Binary soft-margin SVM solved by SMO, shared by problems and algorithms."""
 
 from __future__ import annotations
 
 import numpy as np
+from numba import njit
+
+
+@njit(cache=True)
+def _smo_regression(K, Kd, s, G, a, C, tol, max_iter):
+    """Sequential minimal optimisation of the regression dual (second-order working set); updates ``a`` and ``G``."""
+    n = len(Kd)
+    m = 2 * n
+    for _ in range(max_iter):
+        i, gmax, gmin, any_up, any_low = 0, -np.inf, np.inf, False, False
+        for k in range(m):
+            g = -s[k] * G[k]
+            if (s[k] > 0 and a[k] < C) or (s[k] < 0 and a[k] > 0):
+                any_up = True
+                if g > gmax:
+                    i, gmax = k, g
+            if (s[k] > 0 and a[k] > 0) or (s[k] < 0 and a[k] < C):
+                any_low = True
+                gmin = min(gmin, g)
+        if not any_up or not any_low or gmax - gmin < tol:
+            break
+        bi, j, best = i % n, -1, np.inf
+        for k in range(m):
+            g = -s[k] * G[k]
+            if ((s[k] > 0 and a[k] > 0) or (s[k] < 0 and a[k] < C)) and g < gmax:
+                b = gmax - g
+                gain = -(b * b) / max(Kd[bi] + Kd[k % n] - 2.0 * K[bi, k % n], 1e-12)
+                if gain < best:
+                    j, best = k, gain
+        if j < 0:
+            break
+        bj = j % n
+        t = (s[j] * G[j] - s[i] * G[i]) / max(Kd[bi] + Kd[bj] - 2.0 * K[bi, bj], 1e-12)
+        # keep both variables inside [0, C] (alpha_i += s_i t, alpha_j -= s_j t)
+        lo_t, hi_t = -np.inf, np.inf
+        for idx, sg in ((i, s[i]), (j, -s[j])):
+            l, h = (0.0 - a[idx]) * sg, (C - a[idx]) * sg
+            lo_t, hi_t = max(lo_t, min(l, h)), min(hi_t, max(l, h))
+        t = min(max(t, lo_t), hi_t)
+        if abs(t) < 1e-15:
+            break
+        a[i] += s[i] * t
+        a[j] -= s[j] * t
+        for k in range(m):
+            G[k] += K[k % n, bi] * s[k] * s[i] * (s[i] * t) - K[k % n, bj] * s[k] * s[j] * (s[j] * t)
 
 
 class SVMClassifier:
@@ -148,42 +193,7 @@ class SVR:
         s = np.concatenate([np.ones(n), -np.ones(n)])
         G = np.concatenate([eps - y, eps + y])
         a = np.zeros(2 * n)
-        for _ in range(self.max_iter):
-            yG = -s * G
-            up = ((s > 0) & (a < C)) | ((s < 0) & (a > 0))
-            low = ((s > 0) & (a > 0)) | ((s < 0) & (a < C))
-            if not up.any() or not low.any():
-                break
-            i = int(np.argmax(np.where(up, yG, -np.inf)))
-            gmax = yG[i]
-            gmin = np.min(np.where(low, yG, np.inf))
-            if gmax - gmin < self.tol:
-                break
-            cand = np.where(low & (yG < gmax))[0]
-            if len(cand) == 0:
-                break
-            bi, bc = i % n, cand % n
-            quad = np.maximum(Kd[bi] + Kd[bc] - 2.0 * K[bi, bc], 1e-12)
-            b = gmax - yG[cand]
-            j = int(cand[np.argmin(-(b * b) / quad)])
-            bj = j % n
-            q = max(Kd[bi] + Kd[bj] - 2.0 * K[bi, bj], 1e-12)
-            t = (s[j] * G[j] - s[i] * G[i]) / q
-            # keep both variables inside [0, C] (alpha_i += s_i t, alpha_j -= s_j t)
-            lo_t, hi_t = -np.inf, np.inf
-            for idx, sg in ((i, s[i]), (j, -s[j])):
-                l, h = (0.0 - a[idx]) * sg, (C - a[idx]) * sg
-                if sg < 0:
-                    l, h = h, l
-                lo_t, hi_t = max(lo_t, min(l, h)), min(hi_t, max(l, h))
-            t = min(max(t, lo_t), hi_t)
-            if abs(t) < 1e-15:
-                break
-            a[i] += s[i] * t
-            a[j] -= s[j] * t
-            ci = np.concatenate([K[:, bi], K[:, bi]]) * s * s[i]
-            cj = np.concatenate([K[:, bj], K[:, bj]]) * s * s[j]
-            G += ci * (s[i] * t) - cj * (s[j] * t)
+        _smo_regression(K, Kd, s, G, a, C, self.tol, self.max_iter)
         free = (a > 1e-12) & (a < C - 1e-12)
         yG = -s * G
         if free.any():

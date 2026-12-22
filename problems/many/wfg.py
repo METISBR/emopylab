@@ -13,6 +13,8 @@ IEEE Transactions on Evolutionary Computation, 2006, 10(5): 477-506.
 import numpy as np
 
 from core.problem import Problem
+from problems.many._reference import inverse_angles
+from problems.multi._fronts import non_dominated, uniform_simplex
 from util.ref_dirs import generic_sphere, get_ref_dirs
 from util.functions import load_function
 from util.misc import powerset, default_random_state
@@ -87,47 +89,25 @@ class WFG(Problem):
         interior = self._calc_pareto_set_interior(n_points - len(extremes))
         return np.vstack([extremes, interior])
 
-    def _calc_pareto_front(self, ref_dirs=None, n_iterations=200, points_each_iteration=200, *args, **kwargs):
-        pf = self.evaluate(self._calc_pareto_set_extremes(), return_values_of=["F"])
+    def _calc_pareto_front(self, ref_dirs=None, n_pareto_points=1000, **kwargs):
+        """Concave front of WFG4 to WFG9; WFG1, WFG2 and WFG3 have their own shapes. Always the same points."""
+        points = uniform_simplex(n_pareto_points, self.n_obj) if ref_dirs is None else np.asarray(ref_dirs, dtype=float)
+        return points / np.linalg.norm(points, axis=1, keepdims=True) * self.S
 
-        if ref_dirs is None:
-            try:
-                from util.ref_dirs import get_reference_directions
-                if self.n_obj == 2:
-                    ref_dirs = get_reference_directions("das-dennis", 2, n_partitions=100)
-                elif self.n_obj == 3:
-                    ref_dirs = get_reference_directions("das-dennis", 3, n_partitions=15)
-                else:
-                    try:
-                        from operators.utility_functions.UniformPoint import UniformPoint
-                        ref_dirs, _ = UniformPoint(500, self.n_obj)
-                    except Exception:
-                        ref_dirs = get_reference_directions("das-dennis", self.n_obj, n_partitions=5)
-            except Exception:
-                pass
-            if ref_dirs is None:
-                # Fallback
-                try:
-                    ref_dirs = get_ref_dirs(self.n_obj)
-                except Exception:
-                    # Very crude fallback if all else fails
-                    ref_dirs = np.random.random((500, self.n_obj))
-                    ref_dirs /= np.linalg.norm(ref_dirs, axis=1, keepdims=True)
-
-        for k in range(n_iterations):
-            _pf = self.evaluate(self._calc_pareto_set_interior(points_each_iteration), return_values_of=["F"])
-            pf = np.vstack([pf, _pf])
-
-            ideal, nadir = pf.min(axis=0), pf.max(axis=0)
-
-            N = (pf - ideal) / (nadir-ideal)
-            dist_matrix = load_function("calc_perpendicular_distance")(N, ref_dirs)
-
-            closest = np.argmin(dist_matrix, axis=0)
-            pf = pf[closest]
-
-        pf = pf[np.lexsort(pf.T[::-1])]
-        return pf
+    def _front_of_convex_shape(self, last_shape, ref_dirs, n_pareto_points):
+        """Front with convex shapes in every objective but the last, whose shape depends on the first parameter."""
+        points = uniform_simplex(n_pareto_points, self.n_obj) if ref_dirs is None else np.asarray(ref_dirs, dtype=float)
+        points = np.maximum(points, 1e-6)
+        x = np.column_stack([inverse_angles(points, "convex"), np.zeros(len(points))])
+        ratio = (1.0 - np.sin(0.5 * np.pi * x[:, 1])) * points[:, -1] / points[:, -2]
+        # The first parameter has no closed form: take the smallest of the ten best values of a fine grid, so that a
+        # shape that crosses the direction several times gives its first, non-dominated crossing.
+        grid = np.linspace(0.0, 1.0, 10001)
+        shape, convex = last_shape(grid), 1.0 - np.cos(0.5 * np.pi * grid)
+        for i, r in enumerate(ratio):
+            x[i, 0] = grid[np.argpartition(np.abs(r * convex - shape), 10)[:10].min()]
+        h = [_shape_convex(x[:, :-1], m + 1) for m in range(self.n_obj - 1)]
+        return np.column_stack([*h, last_shape(x[:, 0])]) * self.S
 
 
 class WFG1(WFG):
@@ -177,6 +157,9 @@ class WFG1(WFG):
     def _rand_optimal_position(self, n, random_state=None):
         return np.power(random_state.random((n, self.k)), 50.0)
 
+    def _calc_pareto_front(self, ref_dirs=None, n_pareto_points=1000, **kwargs):
+        return self._front_of_convex_shape(lambda x: _shape_mixed(x, alpha=1.0, A=5.0), ref_dirs, n_pareto_points)
+
 
 class WFG2(WFG):
 
@@ -222,6 +205,10 @@ class WFG2(WFG):
 
         out["F"] = self._calculate(y, self.S, h)
 
+    def _calc_pareto_front(self, ref_dirs=None, n_pareto_points=1000, **kwargs):
+        return non_dominated(self._front_of_convex_shape(
+            lambda x: _shape_disconnected(x, alpha=1.0, beta=1.0, A=5.0), ref_dirs, n_pareto_points))
+
 
 class WFG3(WFG):
 
@@ -244,10 +231,11 @@ class WFG3(WFG):
 
         out["F"] = self._calculate(y, self.S, h)
 
-    # def _calc_pareto_front(self, ref_dirs=None):
-    #     if ref_dirs is None:
-    #         ref_dirs = get_ref_dirs(self.n_obj)
-    #     return ref_dirs * self.S
+    def _calc_pareto_front(self, ref_dirs=None, n_pareto_points=1000, **kwargs):
+        """The degenerate line of the definition."""
+        x = np.full((max(2, int(n_pareto_points)), self.n_obj - 1), 0.5)
+        x[:, 0] = np.linspace(0.0, 1.0, len(x))
+        return np.column_stack([_shape_linear(x, m + 1) for m in range(self.n_obj)]) * self.S
 
 
 class WFG4(WFG):

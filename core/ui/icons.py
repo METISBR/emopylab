@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+from styles import AppStyles
+
 try:
     import qtawesome as qta
     from PySide6.QtGui import QIcon
@@ -70,6 +72,8 @@ SEMANTIC_ICON_MAP: dict[str, str] = {
     "math": "fa5s.calculator",
     "mcdm": "fa5s.balance-scale",
     "pareto": "fa5s.bezier-curve",
+    "show_chart": "fa5s.chart-line",
+    "bubble_chart": "fa5s.bezier-curve",
     "filter": "fa5s.filter",
     "sort": "fa5s.sort-amount-down",
     
@@ -109,6 +113,7 @@ def get_icon(name: str, color: Optional[str] = None, active_color: Optional[str]
         kwargs["color"] = color
     if active_color:
         kwargs["color_active"] = active_color
+    kwargs["color_disabled"] = AppStyles.colors.text_disabled
 
     try:
         return qta.icon(glyph, **kwargs)
@@ -119,7 +124,7 @@ def get_icon(name: str, color: Optional[str] = None, active_color: Optional[str]
             return QIcon()
 
 
-def get_navigation_icon(name: str, primary_color: str = "#FFB300", inactive_color: str = "#8E9AA8") -> QIcon:
+def get_navigation_icon(name: str, primary_color: Optional[str] = None, inactive_color: Optional[str] = None) -> QIcon:
     """Build a contrast-aware dual-state navigation tab icon.
 
     Args:
@@ -127,6 +132,8 @@ def get_navigation_icon(name: str, primary_color: str = "#FFB300", inactive_colo
         primary_color: Color when tab is selected/active.
         inactive_color: Color when tab is unfocused.
     """
+    primary_color = primary_color or AppStyles.colors.primary
+    inactive_color = inactive_color or AppStyles.colors.text_muted
     if not _HAS_QTAWESOME or qta is None:
         return QIcon() if QIcon is not None else None  # type: ignore[return-value]
 

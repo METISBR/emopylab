@@ -68,6 +68,10 @@ class PPS(LoopAlgorithm):
         nrz = np.abs((c - e) / np.maximum(e, d))
         return float(np.max(np.concatenate([rz, nrz])))
 
+    def finish(self):
+        if len(self.arch):
+            self.pop = self.arch
+
     def step(self):
         N, rng, W, B = self.N, self.rng, self.W, self.B
         pop = self.pop
@@ -108,6 +112,4 @@ class PPS(LoopAlgorithm):
             for j in np.where(cond)[0][: self.nr]:
                 pop[P[j]] = off[0]
         self.arch = _archive(Population.merge(self.arch, pop), N)
-        if self.FE >= self.max_FE and len(self.arch):
-            pop = self.arch
         self.pop = pop

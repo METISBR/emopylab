@@ -10,6 +10,8 @@ import math
 from typing import Any, Dict, Mapping, Optional, Sequence, Tuple, Union
 import numpy as np
 
+from metrics._distances import distance_minima as _distance_minima
+from metrics._distances import spacing_minima as _spacing_minima
 from metrics.indicators import HV as _NativeHV, R2 as _NativeR2
 
 try:
@@ -62,7 +64,7 @@ def generational_distance(F: np.ndarray, PF: np.ndarray, p: float = 1.0) -> floa
         return float("nan")
     p_val = float(max(1e-6, p))
     # Distance from each solution in F to nearest solution in PF
-    dists = np.min(np.linalg.norm(F[:, None, :] - PF[None, :, :], axis=2), axis=1)
+    dists, _ = _distance_minima(F, PF)
     return float(np.mean(dists ** p_val) ** (1.0 / p_val))
 
 
@@ -74,7 +76,7 @@ def inverted_generational_distance(F: np.ndarray, PF: np.ndarray, p: float = 1.0
         return float("nan")
     p_val = float(max(1e-6, p))
     # Distance from each point in PF to nearest solution in F
-    dists = np.min(np.linalg.norm(PF[:, None, :] - F[None, :, :], axis=2), axis=1)
+    _, dists = _distance_minima(F, PF)
     return float(np.mean(dists ** p_val) ** (1.0 / p_val))
 
 
@@ -83,8 +85,13 @@ def averaged_hausdorff_distance(F: np.ndarray, PF: np.ndarray, p: float = 1.0) -
 
     Returns (Delta_p, GD_p, IGD_p).
     """
-    gd = generational_distance(F, PF, p=p)
-    igd = inverted_generational_distance(F, PF, p=p)
+    F, PF = _as_2d_float(F), _as_2d_float(PF)
+    if F.size == 0 or PF.size == 0:
+        return (float("nan"),) * 3
+    p_val = float(max(1e-6, p))
+    rows, cols = _distance_minima(F, PF)
+    gd = float(np.mean(rows ** p_val) ** (1.0 / p_val))
+    igd = float(np.mean(cols ** p_val) ** (1.0 / p_val))
     if math.isnan(gd) or math.isnan(igd):
         return float("nan"), gd, igd
     return float(max(gd, igd)), gd, igd
@@ -195,9 +202,7 @@ def spacing(F: np.ndarray) -> float:
     if n_points <= 1:
         return 0.0
     # Pairwise Manhattan/L1 distance
-    dists = np.sum(np.abs(F[:, None, :] - F[None, :, :]), axis=2)
-    np.fill_diagonal(dists, np.inf)
-    min_dists = np.min(dists, axis=1)
+    min_dists = _spacing_minima(F)
     d_mean = np.mean(min_dists)
     if d_mean <= 1e-12:
         return 0.0

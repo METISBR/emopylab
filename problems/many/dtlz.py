@@ -3,10 +3,8 @@ from __future__ import annotations
 import numpy as np
 from core.problem import Problem
 
-try:
-    from util.ref_dirs import UniformReferenceDirectionFactory
-except Exception:  # noqa: BLE001
-    UniformReferenceDirectionFactory = None
+from operators.utility_functions.UniformPoint import UniformPoint
+from problems.many._reference import inverse_angles, unit_grid
 
 try:
     import jax.numpy as jnp
@@ -58,33 +56,7 @@ def _obj_dtlz2_like(x, m: int, g, xp):
 
 
 def _ref_dirs_default(n_obj: int, n_points: int = 200) -> np.ndarray:
-    n_obj = max(2, int(n_obj))
-    n_points = max(16, int(n_points))
-    if UniformReferenceDirectionFactory is not None:
-        try:
-            if n_obj == 2:
-                return np.asarray(UniformReferenceDirectionFactory(2, n_points=n_points).do(), dtype=float)
-            # Best-effort partition search close to target size.
-            best_dirs = None
-            best_gap = None
-            for p in range(1, 64):
-                dirs = np.asarray(UniformReferenceDirectionFactory(n_obj, n_partitions=p).do(), dtype=float)
-                gap = abs(int(dirs.shape[0]) - n_points)
-                if best_dirs is None or gap < best_gap:
-                    best_dirs, best_gap = dirs, gap
-                if gap == 0:
-                    break
-                # Defensive stop for high-dimensional cases: avoid combinatorial blow-up when the count
-                # is already far above the target and a reasonable candidate has been found.
-                if best_dirs is not None and dirs.shape[0] > max(n_points * 4, n_points + 500):
-                    break
-            if best_dirs is not None and best_dirs.size:
-                return best_dirs
-        except Exception:  # noqa: BLE001
-            pass
-    # Fallback: deterministic simplex samples.
-    rng = np.random.default_rng(1)
-    return rng.dirichlet(np.ones(n_obj, dtype=float), size=n_points)
+    return UniformPoint(max(2, n_points), max(2, n_obj))[0]
 
 
 def _ensure_ref_dirs(ref_dirs, n_obj: int, n_points: int = 200) -> np.ndarray:
@@ -111,29 +83,39 @@ def _pf_positive_sphere(ref_dirs, n_obj: int) -> np.ndarray:
 
 
 def _pf_dtlz56_curve(n_obj: int, n_points: int = 200) -> np.ndarray:
-    n_obj = max(2, int(n_obj))
-    n_points = max(32, int(n_points))
-    x = np.linspace(0.0, 1.0, n_points, dtype=float)
-    theta = np.full((n_points, n_obj - 1), 0.5, dtype=float)
-    theta[:, 0] = x
-    g = np.zeros(n_points, dtype=float)
-    return _to_numpy(_obj_dtlz2_like(theta, n_obj, g, np))
+    u = np.linspace(0, 1, max(2, n_points))
+    hyp = np.hypot(u, 1-u)
+    powers = np.r_[n_obj-2, np.arange(n_obj-2, -1, -1)]
+    return np.column_stack([u/hyp]*(n_obj-1) + [(1-u)/hyp]) / np.sqrt(2)**powers
 
 
 def _pf_dtlz7_sample(n_obj: int, n_points: int = 400) -> np.ndarray:
-    n_obj = max(2, int(n_obj))
-    n_points = max(64, int(n_points))
-    if n_obj == 2:
-        f1 = np.linspace(0.0, 1.0, n_points, dtype=float)
-        f2 = 2.0 * (2.0 - (f1 / 2.0) * (1.0 + np.sin(3.0 * np.pi * f1)))
-        return np.column_stack([f1, f2])
+    # Map a regular grid to the two disjoint intervals of each position variable.
+    first, start, end = 0.251412, 0.631627, 0.859401
+    grid = unit_grid(n_points, n_obj-1) * (first + end - start)
+    x = np.where(grid <= first, grid, grid + start - first)
+    return np.column_stack((x, 2*n_obj - (x * (1+np.sin(3*np.pi*x))).sum(axis=1)))
 
-    # Quasi-uniform random sample in [0,1]^(m-1) for a practical PF approximation.
-    rng = np.random.default_rng(1)
-    f_main = rng.random((n_points, n_obj - 1), dtype=float)
-    h = n_obj - np.sum(f_main / 2.0 * (1.0 + np.sin(3.0 * np.pi * f_main)), axis=1)
-    f_last = 2.0 * h
-    return np.column_stack([f_main, f_last])
+
+def _pf_dtlz8(m, n):
+    if m == 2:
+        z = np.linspace(0, 1, n)
+        return np.column_stack(((1-z)/4, z))
+    # The lower sheets differ only in the index of the smallest component.
+    tri = UniformPoint(max(3, n//(m-1)), 3)[0]
+    a, b, z = tri[:, 0], tri[:, 1], tri[:, 2]/2
+    keep = (a >= (1-z)/4) & (a <= b) & (z <= 1/3)
+    a, b, z = a[keep], b[keep], z[keep]
+    sheets = []
+    for j in range(m-1):
+        sheet = np.column_stack([b]*(m-1) + [z])
+        sheet[:, j] = a
+        sheets.append(sheet)
+    gaps = np.diff(np.unique(z))
+    step = gaps[0] if len(gaps) else 1/n
+    t = np.arange(1/3, 1+1e-13, step)
+    sheets.append(np.column_stack([(1-t)/4]*(m-1) + [t]))
+    return np.unique(np.vstack(sheets), axis=0)
 
 
 def _scale_objectives(F: np.ndarray, a: float) -> np.ndarray:
@@ -152,19 +134,39 @@ class _BaseDTLZ(Problem):
         name = self.__class__.__name__.replace("_JAX", "").upper()
         m = int(getattr(self, "n_obj", 2))
 
-        # Base/heuristic PFs for the DTLZ family.
+        n = max(2, int(n_pareto_points))
+        if name == "DTLZ8":
+            return _pf_dtlz8(m, n)
+        if name == "DTLZ9":
+            t = np.linspace(0, np.pi/2, n)
+            return np.column_stack([np.cos(t)]*(m-1) + [np.sin(t)])
+        if ref_dirs is None and "DTLZ5" not in name and "DTLZ6" not in name and "DTLZ7" not in name:
+            ref_dirs = _ref_dirs_default(m, n)
         if "DTLZ1" in name:
             pf = _pf_simplex_scaled(ref_dirs, m, scale=0.5)
         elif any(tag in name for tag in ("DTLZ2", "DTLZ3", "DTLZ4")):
             pf = _pf_positive_sphere(ref_dirs, m)
         elif any(tag in name for tag in ("DTLZ5", "DTLZ6")):
-            pf = _pf_dtlz56_curve(m, n_points=max(int(n_pareto_points), 200))
+            pf = _pf_dtlz56_curve(m, n_points=n)
         elif "DTLZ7" in name:
-            pf = _pf_dtlz7_sample(m, n_points=max(int(n_pareto_points), 400))
+            pf = _pf_dtlz7_sample(m, n_points=n)
         else:
             return None
 
-        # Objective-space transforms for DTLZ-derived variants (constraints ignored for PF-based metrics).
+        if name == "C2_DTLZ2":
+            radius = 0.4 if m == 3 else 0.5
+            near_axis = np.sum(pf**2, axis=1) + 1 - 2*pf.max(axis=1)
+            near_center = np.sum((pf - 1/np.sqrt(m))**2, axis=1)
+            return pf[np.minimum(near_axis, near_center) <= radius**2]
+        if name == "C3_DTLZ4":
+            return pf / np.sqrt(1 - .75*np.max(pf**2, axis=1, keepdims=True))
+        if name.startswith(("DC1_", "DC3_")):
+            shape = "linear" if name.endswith("DTLZ1") else "spherical"
+            x = inverse_angles(pf, shape)
+            if name.startswith("DC1_"):
+                x = x[:, :1]
+            return pf[(np.cos(3*np.pi*x) >= .5).all(axis=1)]
+
         if name.startswith("IDTLZ1"):
             return 0.5 - pf
         if name.startswith("IDTLZ2"):

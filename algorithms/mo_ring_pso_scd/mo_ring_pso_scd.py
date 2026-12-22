@@ -101,12 +101,13 @@ class MO_Ring_PSO_SCD(LoopAlgorithm):
         dec[t] = up[t] - 0.25 * (up[t] - lo[t]) * rng.random(int(t.sum()))
         return self.evaluate(dec, V=vel)
 
+    def finish(self):
+        p, front, _ = scd_sort(Population.merge(*self.NBA), self.N)
+        self.pop = p[front == 1]
+
     def step(self):
         self._update_nba()
         self.pop = self._operator()
         for i in range(len(self.PBA)):
             self.PBA[i] = _sorted_archive(Population.merge(self.PBA[i], self.pop[[i]]), self.n_pba)
-        if self.FE >= self.max_FE:
-            allnba = Population.merge(*self.NBA)
-            p, front, _ = scd_sort(allnba, self.N)
-            self.pop = p[front == 1]
+

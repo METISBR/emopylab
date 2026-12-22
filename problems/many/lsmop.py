@@ -12,45 +12,7 @@ IEEE Transactions on Cybernetics, 2017, 47(12): 4108-4121.
 
 import numpy as np
 from core.problem import Problem
-
-
-def _uniform_simplex(n: int, m: int, seed: int = 1) -> np.ndarray:
-    n = max(2, int(n))
-    m = max(2, int(m))
-    if m == 2:
-        x = np.linspace(0.0, 1.0, n)
-        return np.column_stack([x, 1.0 - x])
-    rng = np.random.default_rng(seed)
-    w = rng.random((n, m))
-    w /= np.maximum(np.sum(w, axis=1, keepdims=True), 1e-30)
-    return w
-
-
-def _uniform_grid_box(n: int, dim: int) -> np.ndarray:
-    n = max(2, int(n))
-    dim = max(1, int(dim))
-    if dim == 1:
-        return np.linspace(0.0, 1.0, n)[:, None]
-    if dim == 2:
-        s = int(np.ceil(np.sqrt(n)))
-        x = np.linspace(0.0, 1.0, s)
-        xx, yy = np.meshgrid(x, x)
-        return np.column_stack([xx.ravel(), yy.ravel()])
-    rng = np.random.default_rng(1)
-    return rng.random((n, dim))
-
-
-def _nondominated_mask(f: np.ndarray) -> np.ndarray:
-    n = f.shape[0]
-    keep = np.ones(n, dtype=bool)
-    for i in range(n):
-        if not keep[i]:
-            continue
-        dom = np.all(f <= f[i], axis=1) & np.any(f < f[i], axis=1)
-        dom[i] = False
-        if np.any(dom):
-            keep[i] = False
-    return keep
+from problems.multi._fronts import disconnected_front, uniform_simplex as _uniform_simplex
 
 
 def _sphere(x: np.ndarray) -> np.ndarray:
@@ -210,16 +172,7 @@ class _BaseLSMOP(Problem):
             r = _uniform_simplex(n, m)
             return r / np.maximum(np.linalg.norm(r, axis=1, keepdims=True), 1e-30)
 
-        x = _uniform_grid_box(n, m - 1)
-        interval = np.array([0.0, 0.251412, 0.631627, 0.859401], dtype=float)
-        median = (interval[1] - interval[0]) / ((interval[3] - interval[2]) + (interval[1] - interval[0]))
-        left = x <= median
-        x[left] = x[left] * (interval[1] - interval[0]) / median + interval[0]
-        x[~left] = (x[~left] - median) * (interval[3] - interval[2]) / (1.0 - median) + interval[2]
-        f_last = 2.0 * (m - np.sum(x / 2.0 * (1.0 + np.sin(3.0 * np.pi * x)), axis=1))
-        f = np.column_stack([x, f_last])
-        mask = _nondominated_mask(f)
-        return f[mask]
+        return disconnected_front(n, m)
 
 
 class LSMOP1(_BaseLSMOP):

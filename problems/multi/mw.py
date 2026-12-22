@@ -13,6 +13,7 @@ IEEE Transactions on Evolutionary Computation, 2019, 23(6): 972-986.
 import numpy as np
 
 from core.problem import Problem
+from problems.multi import _fronts
 # Based on the C++ implementation by the Ma and Wang
 # http://www.escience.cn/people/yongwang1/index.html
 from util.ref_dirs import get_ref_dirs
@@ -192,8 +193,8 @@ class MW5(_MW):
         out["F"] = np.column_stack([f0, f1])
         out["G"] = np.column_stack([g0, g1, g2])
 
-    def _calc_pareto_front(self, **kwargs):
-        return Remote.get_instance().load("emopylab", "pf", "MW", "MW5.pf")
+    def _calc_pareto_front(self, n_pareto_points=1000, **kwargs):
+        return _fronts.mw(5, int(n_pareto_points), self.n_obj)
 
 class MW6(_MW):
     def __init__(self, n_var=15, **kwargs):
@@ -242,8 +243,8 @@ class MW7(_MW):
         out["F"] = np.column_stack([f0, f1])
         out["G"] = np.column_stack([g0, g1])
 
-    def _calc_pareto_front(self, **kwargs):
-        return Remote.get_instance().load("emopylab", "pf", "MW", "MW7.pf")
+    def _calc_pareto_front(self, n_pareto_points=1000, **kwargs):
+        return _fronts.mw(7, int(n_pareto_points), self.n_obj)
 
 class MW8(_MW):
     def __init__(self, n_var=None, n_obj=3, **kwargs):
@@ -289,8 +290,8 @@ class MW9(_MW):
         out["F"] = np.column_stack([f0, f1])
         out["G"] = g0.reshape((-1, 1))
 
-    def _calc_pareto_front(self, **kwargs):
-        return Remote.get_instance().load("emopylab", "pf", "MW", "MW9.pf")
+    def _calc_pareto_front(self, n_pareto_points=1000, **kwargs):
+        return _fronts.mw(9, int(n_pareto_points), self.n_obj)
 
 class MW10(_MW):
     def __init__(self, n_var=15, **kwargs):
@@ -307,8 +308,8 @@ class MW10(_MW):
         out["F"] = np.column_stack([f0, f1])
         out["G"] = np.column_stack([g0, g1, g2])
 
-    def _calc_pareto_front(self, **kwargs):
-        return Remote.get_instance().load("emopylab", "pf", "MW", "MW10.pf")
+    def _calc_pareto_front(self, n_pareto_points=1000, **kwargs):
+        return _fronts.mw(10, int(n_pareto_points), self.n_obj)
 
 class MW11(_MW):
     def __init__(self, n_var=15, **kwargs):
@@ -326,8 +327,8 @@ class MW11(_MW):
         out["F"] = np.column_stack([f0, f1])
         out["G"] = np.column_stack([g0, g1, g2, g3])
 
-    def _calc_pareto_front(self, **kwargs):
-        return Remote.get_instance().load("emopylab", "pf", "MW", "MW11.pf")
+    def _calc_pareto_front(self, n_pareto_points=1000, **kwargs):
+        return _fronts.mw(11, int(n_pareto_points), self.n_obj)
 
 class MW12(_MW):
     def __init__(self, n_var=15, **kwargs):
@@ -379,8 +380,8 @@ class MW13(_MW):
         out["F"] = np.column_stack([f0, f1])
         out["G"] = np.column_stack([g0, g1])
 
-    def _calc_pareto_front(self, **kwargs):
-        return Remote.get_instance().load("emopylab", "pf", "MW", "MW13.pf")
+    def _calc_pareto_front(self, n_pareto_points=1000, **kwargs):
+        return _fronts.mw(13, int(n_pareto_points), self.n_obj)
 
 class MW14(_MW):
     def __init__(self, n_var=None, n_obj=3, **kwargs):
@@ -401,9 +402,8 @@ class MW14(_MW):
         out["F"] = f
         out["G"] = g0.reshape((-1, 1))
 
-    def _calc_pareto_front(self, **kwargs):
-        if self.n_obj == 3:
-            return Remote.get_instance().load("emopylab", "pf", "MW", "MW14.pf")
+    def _calc_pareto_front(self, n_pareto_points=1000, **kwargs):
+        return _fronts.mw(14, int(n_pareto_points), self.n_obj)
 
 _CPU = ["MW1", "MW2", "MW3", "MW4", "MW5", "MW6", "MW7", "MW8", "MW9", "MW10", "MW11", "MW12", "MW13", "MW14"]
 for _name in _CPU:

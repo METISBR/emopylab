@@ -214,7 +214,10 @@ def _metric_Spacing_MLX(front, context=None):
 
 
 def _metric_DeltaP_MLX(front, context):
-    """Registry DeltaP on MLX: max(registry GD, IGD), float32 device math."""
+    """Registry DeltaP on MLX: the larger of the two mean nearest distances (Schuetze et al., 2012), float32 device math.
+
+    Its GD term is a mean, not the ``norm / N`` of the GD metric.
+    """
     pop = _cpu._get_front(front)
     opt = _cpu._get_reference_front(context)
     if opt is None:
@@ -225,8 +228,7 @@ def _metric_DeltaP_MLX(front, context):
         return float("nan")
     pop_m = _to_mx(pop)
     opt_m = _to_mx(opt)
-    nearest = _tiled_min_mlx(pop_m, opt_m)
-    gd = mx.sqrt(mx.sum(nearest * nearest)) / float(pop_m.shape[0])
+    gd = mx.mean(_tiled_min_mlx(pop_m, opt_m))
     igd = mx.mean(_tiled_min_mlx(opt_m, pop_m))
     val = mx.maximum(gd, igd)
     mx.eval(val)

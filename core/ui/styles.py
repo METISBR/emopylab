@@ -46,6 +46,16 @@ class AppStylesMeta(type):
     @property
     def INFO(cls) -> str: return StylesAppStyles.colors.info
     @property
+    def SPLASH_BLUE(cls) -> str: return StylesAppStyles.colors.splash_blue
+    @property
+    def SPLASH_BLUE_HOVER(cls) -> str: return StylesAppStyles.colors.splash_blue_hover
+    @property
+    def SPLASH_BLUE_PRESSED(cls) -> str: return StylesAppStyles.colors.splash_blue_pressed
+    @property
+    def SPLASH_BLUE_TINT(cls) -> str: return StylesAppStyles.colors.splash_blue_tint
+    @property
+    def ON_SPLASH_BLUE(cls) -> str: return StylesAppStyles.colors.on_splash_blue
+    @property
     def ACCENT_BLUE(cls) -> str: return StylesAppStyles.colors.accent_blue
     @property
     def ACCENT_PROBLEM(cls) -> str: return StylesAppStyles.colors.accent_orange
@@ -74,3 +84,18 @@ class AppStyles(metaclass=AppStylesMeta):
     def tab_button_style(cls, active: bool = False) -> str:
         """Return the tab button stylesheet."""
         return StylesAppStyles.tab_button_style(active)
+
+    @classmethod
+    def primary_button_style(cls) -> str:
+        """Return the high-emphasis action treatment."""
+        return StylesAppStyles.get_primary_button_style()
+
+    @classmethod
+    def secondary_button_style(cls) -> str:
+        """Return the low-emphasis action treatment."""
+        return StylesAppStyles.get_secondary_button_style()
+
+    @classmethod
+    def danger_button_style(cls) -> str:
+        """Return the destructive-action treatment."""
+        return StylesAppStyles.get_danger_button_style()

@@ -8,17 +8,27 @@ and Apple Silicon (M1-M5 Metal Performance Shaders).
 
 from __future__ import annotations
 
+import importlib.util
 from typing import Any
 import numpy as np
 
 from . import community_metrics as _cpu
 
-try:
-    import torch
-    _HAS_TORCH = True
-except Exception:  # noqa: BLE001
-    torch = None  # type: ignore[assignment]
-    _HAS_TORCH = False
+_HAS_TORCH = importlib.util.find_spec("torch") is not None
+
+
+class _DeferredTorch:
+    """Stand-in for the ``torch`` module: PyTorch takes about a second to load, and listing the catalog, which
+    imports this module, does not need it. The first attribute access loads it."""
+
+    def __getattr__(self, name: str) -> Any:
+        import torch as module
+
+        globals()["torch"] = module
+        return getattr(module, name)
+
+
+torch: Any = _DeferredTorch() if _HAS_TORCH else None
 
 
 def _get_torch_device() -> Any:
@@ -187,15 +197,12 @@ def _metric_DeltaP_Torch(front: Any, context: dict[str, Any]) -> float:
 
 
 def _metric_HV_Torch(front: Any, context: dict[str, Any]) -> float:
-    """HV via the unified HV_fast_MC implementation (PyTorch MPS/CUDA/CPU)."""
-    from metrics.hv_fast_mc import HV_fast_MC
+    """The registry HV (normalised by the reference front), as on the other backends."""
     pop_obj = _cpu._get_front(front)
     optimum = _cpu._get_reference_front(context)
     if optimum is None:
         return float("nan")
-    return float(HV_fast_MC(pop_obj, optimum,
-                            sample_num=int(context.get("hv_mc_samples", 10_000)),
-                            context=context))
+    return _cpu._community_hv(pop_obj, optimum, context)
 
 
 def evaluate_batch_igd_plus_torch(F_batch: Any, opt: Any) -> np.ndarray:

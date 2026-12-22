@@ -5,8 +5,18 @@ Standalone implementation of Problem and ElementwiseProblem (EmoPyLab 2026).
 from __future__ import annotations
 
 from abc import abstractmethod
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union, cast, overload
+from typing_extensions import Literal
 import numpy as np
+
+
+ArrayOrNone = Optional[np.ndarray]
+ProblemOutput = Dict[str, Union[np.ndarray, None]]
+VariableBound = Optional[Union[np.ndarray, float, int]]
+VariableBounds = Dict[str, VariableBound]
+BoundInput = Union[np.ndarray, float, int, list, VariableBounds]
+Bound = BoundInput
+EvaluationInput = Union[np.ndarray, List[Any], Tuple[Any, ...]]
 
 
 def _cache_decorator(func: Callable) -> Callable:
@@ -31,8 +41,35 @@ def _cache_decorator(func: Callable) -> Callable:
 
 Cache = _cache_decorator
 
+@overload
+def at_least_2d_array(
+    x: None,
+    extend_as: str = "row",
+    return_if_reshaped: Literal[False] = False,
+) -> None: ...
 
-def at_least_2d_array(x, extend_as: str = "row", return_if_reshaped: bool = False):
+
+@overload
+def at_least_2d_array(
+    x: Union[np.ndarray, list, tuple, int, float],
+    extend_as: str = "row",
+    return_if_reshaped: Literal[False] = False,
+) -> np.ndarray: ...
+
+
+@overload
+def at_least_2d_array(
+    x: object,
+    extend_as: str,
+    return_if_reshaped: Literal[True],
+) -> Tuple[Optional[np.ndarray], bool]: ...
+
+
+def at_least_2d_array(
+    x: object,
+    extend_as: str = "row",
+    return_if_reshaped: bool = False,
+) -> Union[np.ndarray, None, Tuple[Optional[np.ndarray], bool]]:
     """Ensure array is at least 2D."""
     if x is None:
         return (x, False) if return_if_reshaped else x
@@ -67,7 +104,7 @@ class EvaluationBudgetExhausted(BaseException):
 class LoopedElementwiseEvaluation:
     """Default sequential evaluation for elementwise problems."""
 
-    def __call__(self, f: Callable, X: Union[np.ndarray, list]) -> list:
+    def __call__(self, f: Callable, X: EvaluationInput) -> list:
         return [f(x) for x in X]
 
 
@@ -106,8 +143,8 @@ class Problem:
         n_obj: int = 1,
         n_ieq_constr: int = 0,
         n_eq_constr: int = 0,
-        xl: Optional[Union[np.ndarray, float, int, list]] = None,
-        xu: Optional[Union[np.ndarray, float, int, list]] = None,
+        xl: Optional[BoundInput] = None,
+        xu: Optional[BoundInput] = None,
         vtype: Optional[type] = None,
         vars: Optional[dict] = None,
         elementwise: bool = False,
@@ -129,8 +166,8 @@ class Problem:
         )
         self.n_eq_constr = n_eq_constr
         self.data = dict(**kwargs)
-        self.xl = xl
-        self.xu = xu
+        self.xl: Optional[BoundInput] = xl
+        self.xu: Optional[BoundInput] = xu
         self.callback = callback
         self.vtype = vtype
         self.elementwise = elementwise
@@ -160,12 +197,12 @@ class Problem:
                 }
 
         if self.n_var > 0:
-            if self.xl is not None:
+            if self.xl is not None and not isinstance(self.xl, dict):
                 if not isinstance(self.xl, np.ndarray):
                     self.xl = np.ones(self.n_var) * self.xl
                 self.xl = self.xl.astype(float)
 
-            if self.xu is not None:
+            if self.xu is not None and not isinstance(self.xu, dict):
                 if not isinstance(self.xu, np.ndarray):
                     self.xu = np.ones(self.n_var) * self.xu
                 self.xu = self.xu.astype(float)
@@ -180,20 +217,40 @@ class Problem:
     def has_constraints(self) -> bool:
         return self.n_constr > 0
 
-    def bounds(self) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+    def bounds(self) -> Tuple[Optional[BoundInput], Optional[BoundInput]]:
         return self.xl, self.xu
 
     def name(self) -> str:
         return self.__class__.__name__
 
+    @overload
     def evaluate(
         self,
-        X: Union[np.ndarray, list],
+        X: EvaluationInput,
+        *args: Any,
+        return_values_of: Optional[List[str]] = None,
+        return_as_dictionary: Literal[True],
+        **kwargs: Any,
+    ) -> ProblemOutput: ...
+
+    @overload
+    def evaluate(
+        self,
+        X: EvaluationInput,
+        *args: Any,
+        return_values_of: Optional[List[str]] = None,
+        return_as_dictionary: Literal[False] = False,
+        **kwargs: Any,
+    ) -> Union[np.ndarray, Tuple[np.ndarray, ...], None]: ...
+
+    def evaluate(
+        self,
+        X: EvaluationInput,
         *args: Any,
         return_values_of: Optional[List[str]] = None,
         return_as_dictionary: bool = False,
         **kwargs: Any,
-    ) -> Union[dict, np.ndarray, tuple]:
+    ) -> Union[ProblemOutput, np.ndarray, Tuple[np.ndarray, ...], None]:
         if not self.requires_kwargs:
             kwargs = dict()
 
@@ -205,9 +262,10 @@ class Problem:
                 return_values_of.append("H")
 
         if isinstance(X, np.ndarray) and X.dtype != object:
-            X, only_single_value = at_least_2d_array(
+            reshaped_X, only_single_value = at_least_2d_array(
                 X, extend_as="row", return_if_reshaped=True
             )
+            X = cast(np.ndarray, reshaped_X)
             if self.n_var > 0 and X.shape[1] != self.n_var:
                 raise ValueError(
                     f"Input dimension {X.shape[1]} does not equal n_var {self.n_var}!"
@@ -259,7 +317,7 @@ class Problem:
 
     def do(
         self,
-        X: Union[np.ndarray, list],
+        X: EvaluationInput,
         return_values_of: List[str],
         *args: Any,
         **kwargs: Any,
@@ -274,12 +332,12 @@ class Problem:
         return self._format_dict(out, len(X), return_values_of)
 
     def _evaluate_vectorized(
-        self, X: np.ndarray, out: dict, *args: Any, **kwargs: Any
+        self, X: EvaluationInput, out: dict, *args: Any, **kwargs: Any
     ) -> None:
-        self._evaluate(X, out, *args, **kwargs)
+        self._evaluate(cast(np.ndarray, X), out, *args, **kwargs)
 
     def _evaluate_elementwise(
-        self, X: Union[np.ndarray, list], out: dict, *args: Any, **kwargs: Any
+        self, X: EvaluationInput, out: dict, *args: Any, **kwargs: Any
     ) -> None:
         f = self.elementwise_func(self, args, kwargs)
         elems = self.elementwise_runner(f, X)

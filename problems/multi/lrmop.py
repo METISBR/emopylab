@@ -12,19 +12,7 @@ IEEE Transactions on Evolutionary Computation, 2025, 29(6): 2476-2490.
 
 import numpy as np
 from core.problem import Problem
-
-
-def _uniform_simplex(n: int, m: int, seed: int = 1) -> np.ndarray:
-    n = max(1, int(n))
-    m = max(1, int(m))
-    if m == 1:
-        return np.ones((n, 1))
-    if m == 2:
-        x = np.linspace(0.0, 1.0, n)
-        return np.column_stack([x, 1.0 - x])
-    rng = np.random.default_rng(seed)
-    w = rng.random((n, m))
-    return w / np.maximum(np.sum(w, axis=1, keepdims=True), 1e-30)
+from problems.multi._fronts import uniform_simplex as _uniform_simplex
 
 
 def _g1(x, t):
@@ -104,6 +92,24 @@ class _BaseLRMOP(Problem):
         if x.ndim == 1:
             x = x[None, :]
         return np.clip(x, self.xl, self.xu)
+
+    def perturb(self, dec, n_perturb: int | None = None, rng=None):
+        """Evaluate every row of ``dec`` ``n_perturb`` (default ``H``) times: the disturbance is in the objectives.
+
+        Returns ``(F, G)`` shaped ``(n_perturb, n, n_obj)`` and ``(n_perturb, n, 0)``. These evaluations are not
+        charged to the budget. With ``rng`` the draws come from it and the global random state is left as it was.
+        """
+        dec = np.atleast_2d(np.asarray(dec, dtype=float))
+        repeats = self.H if n_perturb is None else int(n_perturb)
+        state = np.random.get_state()
+        try:
+            if rng is not None:
+                np.random.seed(int(rng.integers(0, 2**32 - 1)))
+            F = np.stack([np.asarray(self.do(dec, ["F"])["F"], dtype=float) for _ in range(repeats)])
+        finally:
+            if rng is not None:
+                np.random.set_state(state)
+        return F, np.zeros((repeats, len(dec), 0))
 
     def _scale(self, g):
         den = max(1, self.n_var - self.n_obj + 1)

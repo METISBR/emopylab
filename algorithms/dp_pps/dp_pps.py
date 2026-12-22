@@ -75,6 +75,11 @@ class DPPPS(LoopAlgorithm):
         c, e = self.nadir.get(gen, z0), self.nadir.get(gen - self.last_gen + 1, z0)
         return float(np.max(np.concatenate([np.abs((a - b) / np.maximum(b, d)), np.abs((c - e) / np.maximum(e, d))])))
 
+    def finish(self):
+        fin = _archive(Population.merge(self.arch, self.P1), self.N)
+        if len(fin):
+            self.pop = fin
+
     def step(self):
         N, rng, W, B, pr = self.N, self.rng, self.W, self.B, self.problem
         pop = self.pop
@@ -127,9 +132,4 @@ class DPPPS(LoopAlgorithm):
         self.P1, _ = env_selection(Population.merge(self.P1, off), N, self.alpha_c)
         self.P2, _ = env_selection_no_con(Population.merge(self.P2, off), N, self.alpha_c, gamma, self.para)
         self.arch = _archive(Population.merge(self.arch, pop), N)
-        if self.FE >= self.max_FE:
-            fin = _archive(Population.merge(self.arch, self.P1), N)
-            self.arch = fin
-            if len(fin):
-                pop = fin
         self.pop = pop

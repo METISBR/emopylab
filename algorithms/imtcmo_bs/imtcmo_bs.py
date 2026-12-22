@@ -113,4 +113,5 @@ class IMTCMO_BS(IMTCMO):
             sample = self._diversity(self.pop1) if self.rng.random() > 0.5 else self._convergence(self.pop1)
             self.pop1, self.fit1 = _main_selection(Population.merge(self.pop1, sample), N)
             self.pop2, self.fit2 = _epsilon_selection(Population.merge(self.pop2, sample), N, var)
+            self.pop = self.pop1
         super().step()

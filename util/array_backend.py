@@ -119,9 +119,10 @@ def is_jax_array(value: Any) -> bool:
     if value is None:
         return False
 def backend_cdist(a: Any, b: Any, metric: str = "euclidean") -> Any:
-    """Pairwise distances on the active backend without changing precision."""
+    """Pairwise distances. NumPy inputs give a NumPy matrix in double precision; device arrays use the active backend."""
     from core.tensor.backend import get_array_module, get_backend_type, to_device, to_numpy
-    btype = get_backend_type()
+    on_host = isinstance(a, _np.ndarray) and isinstance(b, _np.ndarray)
+    btype = "numpy" if on_host else get_backend_type()
     if str(metric).lower() == "euclidean":
         if btype == "mlx":
             aa = to_device(_np.asarray(to_numpy(a), dtype=np.float32))

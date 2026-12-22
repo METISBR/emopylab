@@ -6,6 +6,7 @@ from typing import Any
 
 import numpy as np
 from core.problem import Problem
+from problems.single._data import benchmark_path, data_root
 
 try:
     import jax.numpy as jnp
@@ -49,19 +50,6 @@ def _as_2d(x: Any, xp):
 def _clip_x(x: Any, xl: Any, xu: Any, xp):
     arr = _as_2d(x, xp)
     return xp.clip(arr, xp.asarray(xl, dtype=float), xp.asarray(xu, dtype=float))
-
-
-def _problems_matlab_community_root() -> Path:
-    here = Path(__file__).resolve()
-    problems_root = here.parents[1]
-    for cand in problems_root.iterdir():
-        if cand.is_dir() and (cand / "Single-objective optimization").exists():
-            return cand
-    raise RuntimeError("Could not locate MATLAB community problems folder.")
-
-
-def _single_family_dir(family_name: str) -> Path:
-    return _problems_matlab_community_root() / "Single-objective optimization" / family_name
 
 
 def _require_scipy_io() -> None:
@@ -168,8 +156,8 @@ class CommunityDetection(_BaseSingleLocal):
 
     def __init__(self, data_no: int = 1, **kwargs):
         self.data_no = int(data_no)
-        self._family_dir = _single_family_dir("Real-world SOPs")
-        ds = _load_mat_struct(self._family_dir / "Dataset_CD.mat", "Dataset")
+        self._family_dir = data_root() / "Real-world SOPs"
+        ds = _load_mat_struct(benchmark_path("Real-world SOPs/Dataset_CD.mat"), "Dataset")
         if not (1 <= self.data_no <= len(self._DATASET_NAMES)):
             raise ValueError(f"data_no must be in [1,{len(self._DATASET_NAMES)}].")
         key = self._DATASET_NAMES[self.data_no - 1]
@@ -208,7 +196,7 @@ class KP(_BaseSingleLocal):
     """
 
     def __init__(self, n_var: int = 250, seed: int | None = None, **kwargs):
-        self._family_dir = _single_family_dir("Real-world SOPs")
+        self._family_dir = data_root() / "Real-world SOPs"
         d = int(max(1, n_var))
         self._seed = int(seed) if seed is not None else (10_000 + d)
         self.P, self.W = self._load_or_create_data(d)
@@ -225,11 +213,6 @@ class KP(_BaseSingleLocal):
         rng = np.random.default_rng(self._seed)
         P = rng.integers(10, 101, size=d).astype(float)
         W = rng.integers(10, 101, size=d).astype(float)
-        if sio is not None:
-            try:
-                sio.savemat(str(file), {"P": P.reshape(1, -1), "W": W.reshape(1, -1)})
-            except Exception:  # noqa: BLE001
-                pass
         return P, W
 
     def _evaluate(self, x, out, *args, **kwargs):
@@ -259,8 +242,8 @@ class MaxCut(_BaseSingleLocal):
     def __init__(self, data_no: int = 1, **kwargs):
         _require_scipy_sparse()
         self.data_no = int(data_no)
-        self._family_dir = _single_family_dir("Real-world SOPs")
-        ds = _load_mat_struct(self._family_dir / "Dataset_MC.mat", "Dataset")
+        self._family_dir = data_root() / "Real-world SOPs"
+        ds = _load_mat_struct(benchmark_path("Real-world SOPs/Dataset_MC.mat"), "Dataset")
         if not (1 <= self.data_no <= len(self._DATASET_NAMES)):
             raise ValueError(f"data_no must be in [1,{len(self._DATASET_NAMES)}].")
         key = self._DATASET_NAMES[self.data_no - 1]
@@ -294,7 +277,7 @@ class TSP(_BaseSingleLocal):
     """
 
     def __init__(self, n_var: int = 30, seed: int | None = None, **kwargs):
-        self._family_dir = _single_family_dir("Real-world SOPs")
+        self._family_dir = data_root() / "Real-world SOPs"
         d = int(max(2, n_var))
         self._seed = int(seed) if seed is not None else (20_000 + d)
         self.R = self._load_or_create_coords(d)
@@ -309,11 +292,6 @@ class TSP(_BaseSingleLocal):
             return np.asarray(data["R"], dtype=float)
         rng = np.random.default_rng(self._seed)
         R = rng.random((d, 2), dtype=float)
-        if sio is not None:
-            try:
-                sio.savemat(str(file), {"R": R})
-            except Exception:  # noqa: BLE001
-                pass
         return R
 
     def _evaluate(self, x, out, *args, **kwargs):

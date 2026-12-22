@@ -175,7 +175,7 @@ class AVGSAEA(LoopAlgorithm):
                 mate = tournament(2, int(np.ceil(N / 2)) * 2, con, rng=rng)
                 od = self._operator(sub[i][mate], grp, i)
                 of = predict(i, od)
-                # PlatEMO's `updated = Con > newCon` pairs parent-vs-offspring rows, where `Con` and
+                # The reference `updated = Con > newCon` pairs parent-vs-offspring rows, where `Con` and
                 # `newCon` come from `[PopObj{i};OffObj]` with an equal row count. `ga` truncates an
                 # odd parent count to `2*floor(n/2)`, so when the parent count and offspring count
                 # diverge, slice the offspring to the parent count before the comparison.

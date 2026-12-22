@@ -134,7 +134,8 @@ class LMEA(LoopAlgorithm):
     def _distribution_optimization(self):
         rng, N = self.rng, len(self.pop)
         off = decs(self.pop[tournament(2, N, _cal_con(objs(self.pop)), rng=rng)]).copy()
-        new = ga(self.problem, decs(self.pop[rng.integers(0, N, size=N)]), rng=rng)
+        # Crossover works on pairs: with an odd population one more parent is drawn and the extra child dropped.
+        new = ga(self.problem, decs(self.pop[rng.integers(0, N, size=N + N % 2)]), rng=rng)[:N]
         off[:, self.PV] = new[:, self.PV]
         child = self.evaluate(off)
         merged = Population.merge(self.pop, child)

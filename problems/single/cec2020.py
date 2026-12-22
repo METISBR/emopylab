@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import math
-from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
 from core.problem import Problem
+from problems.single._data import benchmark_path
 
 try:
     import jax.numpy as jnp
@@ -47,19 +47,10 @@ def _as_2d(x: Any, xp):
     return arr
 
 
-def _problems_matlab_community_root() -> Path:
-    here = Path(__file__).resolve()
-    problems_root = here.parents[1]
-    for cand in problems_root.iterdir():
-        if cand.is_dir() and (cand / "Single-objective optimization").exists():
-            return cand
-    raise RuntimeError("Could not locate MATLAB community problems folder.")
-
-
 def _cec2020_data():
     if sio is None:
         raise RuntimeError(f"scipy.io is required for CEC2020 problems: {_SCIPY_IO_IMPORT_ERROR}")
-    path = _problems_matlab_community_root() / "Single-objective optimization" / "CEC 2020" / "CEC2020.mat"
+    path = benchmark_path("CEC 2020/CEC2020.mat")
     data = sio.loadmat(str(path), squeeze_me=True, struct_as_record=False)
     return np.asarray(data["Data"], dtype=object).reshape(-1)
 

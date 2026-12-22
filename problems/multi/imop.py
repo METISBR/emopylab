@@ -13,6 +13,7 @@ IEEE Computational Intelligence Magazine, 2019, 14(3): 61-74.
 
 import numpy as np
 from core.problem import Problem
+from problems.multi._fronts import uniform_sphere
 from util.nds.non_dominated_sorting import NonDominatedSorting
 
 
@@ -222,9 +223,7 @@ class IMOP7(_BaseIMOP):
         super().__init__(n_var=n_var, n_obj=n_obj, xl=0.0, xu=1.0, vtype=float, **kwargs)
 
     def _calc_pareto_front(self, n_pareto_points=400):
-        rng = np.random.default_rng(1)
-        w = rng.random((max(1, int(n_pareto_points)), 3))
-        r = w / np.maximum(np.linalg.norm(w, axis=1, keepdims=True), 1e-30)
+        r = uniform_sphere(5 * int(n_pareto_points), 3)
         d = np.minimum(np.minimum(np.abs(r[:, 0] - r[:, 1]), np.abs(r[:, 1] - r[:, 2])), np.abs(r[:, 2] - r[:, 0]))
         return r[d <= 0.1]
 

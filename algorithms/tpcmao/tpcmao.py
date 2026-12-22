@@ -94,6 +94,10 @@ class TPCMaO(LoopAlgorithm):
         self.eps = self.eps0
         self.arch = archive(self.P3, N)
 
+    def finish(self):
+        fin = archive(Population.merge(self.arch, self.P1), self.N)
+        self.pop = fin if len(fin) else self.P1
+
     def step(self):
         N, rng, pr = self.N, self.rng, self.problem
         off1 = self.evaluate(ga_half(pr, decs(self.P1[tournament(2, N, self.f1, rng=rng)]), rng=rng))
@@ -117,8 +121,4 @@ class TPCMaO(LoopAlgorithm):
         off = self.evaluate(ga(pr, decs(self.P3[tournament(2, N, self.f3, rng=rng)]), rng=rng))
         self.P3, self.f3, _ = env_selection(Population.merge(self.P3, off), N, 3, self.eps)
         self.arch = archive(Population.merge(self.arch, self.P3), N)
-        if self.FE >= self.max_FE:
-            fin = archive(Population.merge(self.arch, self.P1), N)
-            if len(fin):
-                self.P1 = fin
         self.pop = self.P1

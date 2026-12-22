@@ -12,19 +12,7 @@ Swarm and Evolutionary Computation, 2025, 97: 102011.
 
 import numpy as np
 from core.problem import Problem
-
-
-def _uniform_simplex(n: int, m: int, seed: int = 1) -> np.ndarray:
-    n = max(1, int(n))
-    m = max(1, int(m))
-    if m == 1:
-        return np.ones((n, 1))
-    if m == 2:
-        x = np.linspace(0.0, 1.0, n)
-        return np.column_stack([x, 1.0 - x])
-    rng = np.random.default_rng(seed)
-    w = rng.random((n, m))
-    return w / np.maximum(np.sum(w, axis=1, keepdims=True), 1e-30)
+from problems.multi._fronts import uniform_simplex as _uniform_simplex
 
 
 def _map_linear(x, m):

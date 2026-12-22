@@ -43,6 +43,9 @@ class MOSD(LoopAlgorithm):
         self.step_size = self.step0
         self.pop, self.swarm = self.archive, self.pop
 
+    def finish(self):
+        self.pop = self.archive          # a step costs many generations of evaluations and is rarely complete
+
     def step(self):
         pop = self.swarm
         for i in range(self.N):

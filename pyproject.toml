@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "emopylab"
-version = "1.0.9"
+version = "1.0.10"
 description = "A tensor-native, hardware-accelerated laboratory for multi- and many-objective evolutionary optimization, reproducible benchmarking, and post-hoc MCDM."
 readme = "README.md"
 authors = [
@@ -111,6 +111,10 @@ emopylab = "core.cli:main"
 
 [tool.setuptools]
 py-modules = ["optimize", "EmoPyLab", "version", "styles"]
+
+[tool.setuptools.package-data]
+"core.ui" = ["assets/*.svg"]
+"problems.multi" = ["_data/realworld/*.mat"]
 
 [tool.setuptools.packages.find]
 where = ["."]

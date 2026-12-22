@@ -12,17 +12,8 @@ IEEE Transactions on Evolutionary Computation, 2022, 26(2): 379-391.
 
 import numpy as np
 from core.problem import Problem
+from problems.multi._fronts import uniform_simplex as _uniform_simplex
 from util.nds.non_dominated_sorting import NonDominatedSorting
-
-
-def _uniform_simplex(n: int, m: int = 2) -> np.ndarray:
-    n = max(1, int(n))
-    if m == 2:
-        x = np.linspace(0.0, 1.0, n)
-        return np.column_stack([x, 1.0 - x])
-    rng = np.random.default_rng(1)
-    w = rng.random((n, m))
-    return w / np.maximum(np.sum(w, axis=1, keepdims=True), 1e-30)
 
 
 class _BaseFCP(Problem):

@@ -200,6 +200,10 @@ class CMaDPPs(LoopAlgorithm):
         c, e = self.nadir.get(gen, z0), self.nadir.get(gen - self.last_gen + 1, z0)
         return float(np.max(np.concatenate([np.abs((a - b) / np.maximum(b, d)), np.abs((c - e) / np.maximum(e, d))])))
 
+    def finish(self):
+        if self.archive is not None and len(self.archive):
+            self.pop = self.archive
+
     def step(self):
         N, rng = self.N, self.rng
         pop = self.pop
@@ -220,4 +224,4 @@ class CMaDPPs(LoopAlgorithm):
         self.csa = _update_csa(self.csa, off, N, self.epsilon)
         pop, self.archive = self._env_selection(pop, off, self.archive)
         self.znad = np.maximum(self.znad, objs(pop).max(axis=0))
-        self.pop = self.archive if self.FE >= self.max_FE and self.archive is not None and len(self.archive) else pop
+        self.pop = pop

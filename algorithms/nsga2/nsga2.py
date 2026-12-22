@@ -15,7 +15,7 @@ from operators.mutation.pm import PolynomialMutation
 from operators.sampling.lhs import LatinHypercubeSampling
 from operators.selection.tournament import TournamentSelection, compare
 from operators.survival.rank_and_crowding.classes import RankAndCrowding
-from util.nds.non_dominated_sorting import NonDominatedSorting
+from algorithms.community_utils.base import cons, crowding, nd_sort
 
 __all__ = [
     "NSGA2",
@@ -41,8 +41,8 @@ def binary_tournament(pop: Population, P: np.ndarray, **kwargs: Any) -> np.ndarr
         _a = np.asarray(P[:, 0], dtype=int)
         _b = np.asarray(P[:, 1], dtype=int)
         _cv = np.array([float(getattr(pop[i], "cv", 0.0) or 0.0) for i in np.concatenate([_a, _b])]).reshape(2, -1)
-        _rk = np.array([getattr(pop[i], "rank", None) for i in np.concatenate([_a, _b])], dtype=object).reshape(2, -1)
-        _cr = np.array([getattr(pop[i], "crowding", None) for i in np.concatenate([_a, _b])], dtype=object).reshape(2, -1)
+        _rk = np.array([pop[i].get("rank") for i in np.concatenate([_a, _b])], dtype=object).reshape(2, -1)
+        _cr = np.array([pop[i].get("crowding") for i in np.concatenate([_a, _b])], dtype=object).reshape(2, -1)
         _cv_all_split = bool(np.all(_cv[0] != _cv[1]))
         _meta_present = all(v is not None for v in _rk.ravel()) and all(v is not None for v in _cr.ravel())
         _cv_all_equal = bool(np.all(_cv[0] == _cv[1]))
@@ -70,10 +70,10 @@ def binary_tournament(pop: Population, P: np.ndarray, **kwargs: Any) -> np.ndarr
         if cv_a != cv_b:
             S[i] = a if cv_a < cv_b else b
         else:
-            rank_a = getattr(ind_a, "rank", None)
-            rank_b = getattr(ind_b, "rank", None)
-            crowd_a = getattr(ind_a, "crowding", None)
-            crowd_b = getattr(ind_b, "crowding", None)
+            rank_a = ind_a.get("rank")
+            rank_b = ind_b.get("rank")
+            crowd_a = ind_a.get("crowding")
+            crowd_b = ind_b.get("crowding")
 
             if rank_a is not None and rank_b is not None and rank_a != rank_b:
                 S[i] = a if rank_a < rank_b else b
@@ -186,21 +186,21 @@ class NSGA2(Algorithm):
         )
         if hasattr(self.survival, "diagnostics"):
             self.diagnostics = getattr(self.survival, "diagnostics", {})
-        self._update_ranks_and_crowding(self.pop)
+        # Keep the crowding computed before truncation on the merged front.
+        # Constraint-filtered individuals may have no rank from survival.
+        if self.problem.has_constraints() or any(
+            ind.get("rank") is None or ind.get("crowding") is None for ind in self.pop
+        ):
+            self._update_ranks_and_crowding(self.pop)
         self._set_optimum()
 
     def _update_ranks_and_crowding(self, pop: Population) -> None:
         if pop is None or len(pop) == 0:
             return
-        try:
-            F = np.asarray(pop.get("F"), dtype=float)
-            nds = NonDominatedSorting()
-            fronts = nds.do(F)
-            for rank, front in enumerate(fronts):
-                for idx in front:
-                    pop[idx].set("rank", rank)
-        except Exception:
-            pass
+        F = np.asarray(pop.get("F"), dtype=float)
+        ranks, _ = nd_sort(F, cons(pop))
+        pop.set("rank", ranks.astype(int) - 1)
+        pop.set("crowding", crowding(F, ranks))
 
 
 NSGAII = NSGA2

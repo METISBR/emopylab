@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib
 import re
+from functools import lru_cache
 from typing import Any, Callable, Sequence, TypeVar
 
 from .backends import all_variant_suffixes, backend_suffix, normalize_backend
@@ -109,6 +110,12 @@ def _spec_backend_token(
     name: Any, module: Any = None, spec_id: Any = None
 ) -> str:
     """Return the backend a spec belongs to, by its identifier suffix."""
+    return _backend_of_identifiers(str(name or ""), str(module or ""), str(spec_id or ""))
+
+
+@lru_cache(maxsize=8192)
+def _backend_of_identifiers(name: str, module: str, spec_id: str) -> str:
+    """Pure function of the three strings; the catalog lists are filtered with it on every refresh."""
     for suffix in all_variant_suffixes():
         if is_variant_spec(name, module, spec_id, suffix=suffix):
             return normalize_backend(suffix)

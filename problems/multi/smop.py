@@ -12,18 +12,7 @@ IEEE Transactions on Evolutionary Computation, 2020, 24(2): 380-393.
 
 import numpy as np
 from core.problem import Problem
-
-
-def _uniform_simplex(n: int, m: int, seed: int = 1) -> np.ndarray:
-    n = max(2, int(n))
-    m = max(2, int(m))
-    if m == 2:
-        x = np.linspace(0.0, 1.0, n)
-        return np.column_stack([x, 1.0 - x])
-    rng = np.random.default_rng(seed)
-    w = rng.random((n, m))
-    w /= np.maximum(np.sum(w, axis=1, keepdims=True), 1e-30)
-    return w
+from problems.multi._fronts import uniform_simplex as _uniform_simplex
 
 
 def _pf_type_456(n: int, m: int) -> np.ndarray:
@@ -108,6 +97,10 @@ class _BaseSMOP(Problem):
             g = np.sum(_g2(tail[:, :k], np.pi / 3.0), axis=1) + np.sum(_g3(tail[:, k:], 0.0), axis=1)
         elif self._IDX == 3:
             g = np.sum(_g1(tail[:, :k], np.pi / 3.0), axis=1)
+            # The variables that should be zero act in groups of ten; a group that is exactly zero adds nothing.
+            for start in range(k, tail_len, 10):
+                spread = np.sum(_g1(tail[:, start:start + 10], 0.0), axis=1)
+                g = g + np.where(spread > 0.0, 50.0 - spread, 0.0)
         elif self._IDX == 4:
             gvals = np.sort(_g3(tail, 0.0), axis=1)
             keep = max(1, d - m - k + 1)
@@ -128,8 +121,8 @@ class _BaseSMOP(Problem):
             g = np.sum(g_sorted, axis=1)
         elif self._IDX == 7:
             part1 = np.sum(_g2(tail[:, :k], np.pi / 3.0), axis=1)
-            part2_x = tail[:, k - 1 :]
-            t2 = np.hstack([x[:, m + k - 1 :], x[:, [m + k - 2]]]) * 0.9
+            part2_x = tail[:, k:]
+            t2 = np.roll(part2_x, -1, axis=1) * 0.9  # each variable is linked to the next one, the last to the first
             part2 = np.sum(_g2(part2_x, t2), axis=1)
             g = part1 + part2
         elif self._IDX == 8:

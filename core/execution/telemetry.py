@@ -21,7 +21,11 @@ one compressed line per execution instead of re-reading and re-writing the whole
 from __future__ import annotations
 
 import gzip
+import io
 import json
+import os
+import re
+import threading
 from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -35,6 +39,9 @@ __all__ = [
     "GenerationRingBuffer",
     "SnapshotArchive",
     "append_history_entry",
+    "iter_json_chunks",
+    "loads_in_pieces",
+    "write_json_atomic",
     "load_history",
     "history_exists",
     "clear_history",
@@ -62,10 +69,107 @@ def _json_default(obj: Any) -> Any:
     return str(obj)
 
 
+#: Containers are opened piece by piece down to this depth. A stored execution keeps its runs at depth 5
+#: (entry > payload > results > algorithm > run), so every run becomes a piece of its own.
+_PIECE_DEPTH = 5
+_ENCODER = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), default=_json_default)
+
+
+def iter_json_chunks(obj: Any, depth: int = _PIECE_DEPTH) -> Iterator[str]:
+    """Encode ``obj`` as compact JSON in many small strings.
+
+    ``json.dumps`` holds the interpreter lock until the whole document is encoded: for a campaign of a thousand runs
+    that freezes the interface for seconds even when the call is made from another thread. Between two pieces the
+    other threads can run.
+    """
+    if depth > 0 and isinstance(obj, dict) and obj:
+        opening = "{"
+        for key, value in obj.items():
+            # A one-entry document gives the key exactly as json would write it (numbers, None and booleans included).
+            yield opening + _ENCODER.encode({key: 0})[1:-2]
+            yield from iter_json_chunks(value, depth - 1)
+            opening = ","
+        yield "}"
+    elif depth > 0 and isinstance(obj, (list, tuple)) and obj:
+        opening = "["
+        for value in obj:
+            yield opening
+            yield from iter_json_chunks(value, depth - 1)
+            opening = ","
+        yield "]"
+    else:
+        yield _ENCODER.encode(obj)
+
+
+def write_json_atomic(path: str | Path, obj: Any) -> None:
+    """Write ``obj`` as compact JSON. The previous file stays intact until the new one is complete on disk."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with open(partial, "w", encoding="utf-8") as handle:
+            for chunk in iter_json_chunks(obj):
+                handle.write(chunk)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(partial, target)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+_DECODER = json.JSONDecoder()
+_SPACE = re.compile(r"[ \t\n\r]*")
+
+
+def loads_in_pieces(text: str) -> Any:
+    """``json.loads`` for large documents, decoding one run at a time (see :func:`iter_json_chunks`)."""
+    if len(text) < 1_000_000:
+        return json.loads(text)
+    skip = lambda i: _SPACE.match(text, i).end()  # noqa: E731
+
+    def read(i: int, depth: int) -> tuple[Any, int]:
+        i = skip(i)
+        kind = text[i:i + 1]
+        if depth <= 0 or kind not in ("{", "["):
+            return _DECODER.raw_decode(text, i)
+        closing = "}" if kind == "{" else "]"
+        out: Any = {} if kind == "{" else []
+        i = skip(i + 1)
+        if text[i:i + 1] == closing:
+            return out, i + 1
+        while True:
+            if kind == "{":
+                key, i = _DECODER.raw_decode(text, skip(i))
+                i = skip(i)
+                if not isinstance(key, str) or text[i:i + 1] != ":":
+                    raise json.JSONDecodeError("Expecting ':' delimiter", text, i)
+                out[key], i = read(i + 1, depth - 1)
+            else:
+                value, i = read(i, depth - 1)
+                out.append(value)
+            i = skip(i)
+            mark = text[i:i + 1]
+            i += 1
+            if mark == closing:
+                return out, i
+            if mark != ",":
+                raise json.JSONDecodeError("Expecting ',' delimiter", text, i - 1)
+
+    value, end = read(0, _PIECE_DEPTH)
+    if skip(end) != len(text):
+        raise json.JSONDecodeError("Extra data", text, end)
+    return value
+
+
 def _append_gzip_line(path: Path, record: Any) -> int:
     """Append one JSON line as its own gzip member (concatenated members read back as one stream)."""
-    line = json.dumps(record, ensure_ascii=False, separators=(",", ":"), default=_json_default) + "\n"
-    data = gzip.compress(line.encode("utf-8"), compresslevel=6)
+    # Compressed in memory first, so an encoding error leaves no truncated line behind.
+    buffer = io.BytesIO()
+    with gzip.GzipFile(fileobj=buffer, mode="wb", compresslevel=6) as member:
+        for chunk in iter_json_chunks(record):
+            member.write(chunk.encode("utf-8"))
+        member.write(b"\n")
+    data = buffer.getvalue()
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "ab") as handle:
         handle.write(data)
@@ -79,7 +183,7 @@ def _read_gzip_lines(path: Path) -> Iterator[Any]:
             if not line:
                 continue
             try:
-                yield json.loads(line)
+                yield loads_in_pieces(line)
             except json.JSONDecodeError:
                 continue  # a line cut short by an interrupted write does not invalidate the rest
 
@@ -203,7 +307,7 @@ def load_history(results_dir: str | Path) -> list[dict[str, Any]]:
     if legacy.is_file():
         try:
             text = legacy.read_text(encoding="utf-8")
-            data = json.loads(text) if text.strip() else []
+            data = loads_in_pieces(text) if text.strip() else []
             if isinstance(data, list):
                 history.extend(item for item in data if isinstance(item, dict))
         except Exception:  # noqa: BLE001

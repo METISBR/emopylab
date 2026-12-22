@@ -82,6 +82,9 @@ class MPAES(LoopAlgorithm):
             moves += 1
         return c, G
 
+    def finish(self):
+        self.pop = self.G          # a step costs many generations of evaluations and is rarely complete
+
     def step(self):
         rng, N = self.rng, self.N
         for i in range(N):

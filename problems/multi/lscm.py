@@ -77,7 +77,7 @@ def _pf_function(pop_dec: np.ndarray, G: np.ndarray, pf_form: int, q_form: int) 
     N, M = G.shape
     if pf_form == 1:
         base = np.fliplr(np.cumprod(np.column_stack([np.ones(N), pop_dec[:, : M - 1]]), axis=1)) * np.column_stack(
-            [np.ones(N), 1.0 - pop_dec[:, M - 1 :: -1][:, : M - 1]]
+            [np.ones(N), 1.0 - pop_dec[:, M - 2 :: -1]]
         )
         if q_form == 1:
             return (1.0 + G) * base
@@ -88,7 +88,7 @@ def _pf_function(pop_dec: np.ndarray, G: np.ndarray, pf_form: int, q_form: int) 
             return (1.0 + gsum[:, None]) * base
     elif pf_form == 2:
         cpart = np.fliplr(np.cumprod(np.column_stack([np.ones(N), np.cos(pop_dec[:, : M - 1] * np.pi / 2.0)]), axis=1))
-        spart = np.column_stack([np.ones(N), np.sin(pop_dec[:, M - 1 :: -1][:, : M - 1] * np.pi / 2.0)])
+        spart = np.column_stack([np.ones(N), np.sin(pop_dec[:, M - 2 :: -1] * np.pi / 2.0)])
         base = cpart * spart
         if q_form == 1:
             return (1.0 + G) * base

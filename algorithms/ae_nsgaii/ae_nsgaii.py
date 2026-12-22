@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from algorithms.community_utils.base import LoopAlgorithm, cons, crowding, decs, ga, nd_sort, objs, tournament
+from algorithms.community_utils.base import cons, crowding, decs, ga, LoopAlgorithm, merge_unique, nd_sort, objs, tournament
 from algorithms.kl_nsga_ii.kl_nsga_ii import changed, nsga2_selection
 from core.population import Population
 
@@ -61,6 +61,10 @@ class AENSGAII(LoopAlgorithm):
         self.count = 0
         self.all_pop = []
 
+    def finish(self):
+        if self.all_pop:
+            self.pop = merge_unique(*self.all_pop, self.pop)
+
     def step(self):
         N, rng = self.N, self.rng
         if changed(self, self.pop):
@@ -71,5 +75,3 @@ class AENSGAII(LoopAlgorithm):
         pool = tournament(2, N, self.front, -self.crowd, rng=rng)
         off = self.evaluate(ga(self.problem, decs(self.pop[pool]), rng=rng))
         self.pop, self.front, self.crowd = nsga2_selection(Population.merge(self.pop, off), N)
-        if self.FE >= self.max_FE and self.all_pop:
-            self.pop = Population.merge(*self.all_pop, self.pop)

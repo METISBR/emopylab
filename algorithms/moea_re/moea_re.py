@@ -116,6 +116,9 @@ class MOEARE(LoopAlgorithm):
                 break
         return self.arc[selected[selected >= 0]]
 
+    def finish(self):
+        self.pop = self._final_selection()
+
     def step(self):
         rng, N = self.rng, self.N
         pop = self.pop
@@ -131,6 +134,4 @@ class MOEARE(LoopAlgorithm):
         pop, self.front, self.crowd, popF = _select(Population.merge(pop, off), N, np.vstack([popF, offF]))
         soi, soi_F = _select_soi(pop, popF, 20, self.z)
         self._update_archive(arcF, soi, soi_F)
-        if self.FE >= self.max_FE:
-            pop = self._final_selection()
         self.pop = pop

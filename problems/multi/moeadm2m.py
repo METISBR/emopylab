@@ -13,6 +13,7 @@ IEEE Transactions on Evolutionary Computation, 2014, 18(3): 450-455.
 import numpy as np
 
 from core.problem import Problem
+from problems.multi._fronts import uniform_simplex as _uniform_simplex
 
 
 def _as_2d(x):
@@ -20,16 +21,6 @@ def _as_2d(x):
     if arr.ndim == 1:
         arr = arr[None, :]
     return arr
-
-
-def _uniform_simplex(n: int, m: int, seed: int = 1) -> np.ndarray:
-    n = max(2, int(n))
-    if m == 2:
-        x = np.linspace(0.0, 1.0, n)
-        return np.column_stack([x, 1.0 - x])
-    rng = np.random.default_rng(seed)
-    w = rng.random((n, m))
-    return w / np.maximum(np.sum(w, axis=1, keepdims=True), 1e-30)
 
 
 def _nondominated_mask(f: np.ndarray) -> np.ndarray:

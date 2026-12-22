@@ -16,9 +16,11 @@ to be in place *before* the worker imports NumPy. Two pieces make that hold on e
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 import sys
-from typing import Iterator
+import threading
+from typing import Any, Iterator
 
 __all__ = [
     "BLAS_THREAD_ENV_VARS",
@@ -26,6 +28,7 @@ __all__ = [
     "restore_environment",
     "single_threaded_workers",
     "worker_initializer",
+    "warm_up_engine",
     "plan_worker_count",
 ]
 
@@ -104,6 +107,59 @@ def worker_initializer(n_threads: int = 1) -> None:
         threadpool_limits(limits=n)
     except Exception:  # noqa: BLE001
         pass
+
+
+_WARM_LOCK = threading.Lock()
+
+
+def warm_up_engine() -> None:
+    """Load once what the first run of a process would load: tensor runtimes, compiled kernels and indicators.
+
+    Call it before starting a clock. Otherwise the first run of every worker is charged for it: seconds, against
+    tenths of a second for a short run. No random number is drawn, so results do not depend on this call.
+    """
+    with _WARM_LOCK:  # a second caller waits for the first one, then finds everything loaded
+        _warm_up_once()
+
+
+@functools.lru_cache(maxsize=1)
+def _warm_up_once() -> None:
+    import numpy as np
+
+    F = np.array([[0.0, 1.0], [0.5, 0.5], [1.0, 0.0], [1.0, 1.0]])
+    steps = (_warm_kernels, _warm_torch, _warm_mlx, _warm_indicators)
+    for step in steps:
+        try:
+            step(F)
+        except Exception:  # noqa: BLE001  (optional runtime missing or broken: the run itself will tell)
+            pass
+
+
+def _warm_kernels(F: Any) -> None:
+    import core.optimize  # noqa: F401
+    from scipy.stats import qmc  # noqa: F401  (Latin hypercube and Sobol designs)
+    from util.nds.non_dominated_sorting import NonDominatedSorting
+
+    NonDominatedSorting().do(F)
+    NonDominatedSorting().do(F, only_non_dominated_front=True)
+
+
+def _warm_torch(F: Any) -> None:
+    import torch
+
+    torch.cdist(torch.as_tensor(F), torch.as_tensor(F))
+
+
+def _warm_mlx(F: Any) -> None:
+    import mlx.core as mx
+
+    mx.eval(mx.array(F.astype("float32")).sum())
+
+
+def _warm_indicators(F: Any) -> None:
+    from metrics.evaluator import evaluate_front
+
+    evaluate_front(F, pf_true=F)
 
 
 def plan_worker_count(

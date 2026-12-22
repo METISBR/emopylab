@@ -11,7 +11,7 @@ from __future__ import annotations
 import numpy as np
 
 from algorithms.ccmo.ccmo import _truncation, cal_fitness
-from algorithms.community_utils.base import LoopAlgorithm, cons, decs, first_front, ga_half, objs, tournament
+from algorithms.community_utils.base import cons, decs, first_front, ga_half, LoopAlgorithm, merge_unique, objs, tournament
 from core.population import Population
 
 ALGORITHM_FLAGS = {'SGEA': {'binary', 'constrained', 'dynamic', 'integer', 'label', 'multi', 'permutation', 'real'}}
@@ -74,6 +74,10 @@ class SGEA(LoopAlgorithm):
         self.archive = _best(pop)
         self.centroid = Ct
 
+    def finish(self):
+        if self.all_pop:
+            self.pop = merge_unique(*self.all_pop, self.pop)
+
     def step(self):
         N, rng = self.N, self.rng
         if self._changed():
@@ -90,5 +94,3 @@ class SGEA(LoopAlgorithm):
             off = self.evaluate(ga_half(self.problem, parents, rng=rng))
             self.pop, self.archive, self.fit = _select(Population.merge(self.pop, off), N)
         self.pop, self.archive, self.fit = _select(Population.merge(self.pop, elite), N)
-        if self.FE >= self.max_FE and self.all_pop:
-            self.pop = Population.merge(*self.all_pop, self.pop)

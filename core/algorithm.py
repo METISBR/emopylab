@@ -6,14 +6,15 @@ from __future__ import annotations
 
 import copy
 import time
-from typing import Any, Optional, Union
+from typing import Any, Optional, Protocol, Union, cast
 import numpy as np
 
 from core.callback import Callback
 from core.evaluator import Evaluator
-from core.problem import EvaluationBudgetExhausted
+from core.problem import EvaluationBudgetExhausted, Problem
 from core.population import Population
 from core.result import Result, Meta
+from core.termination import Termination
 
 __all__ = [
     "Algorithm",
@@ -21,6 +22,14 @@ __all__ = [
     "MetaAlgorithm",
     "default_termination",
 ]
+
+
+class _TerminationLike(Protocol):
+    force_termination: bool
+
+    def has_terminated(self, algorithm: Any = None) -> bool: ...
+    def update(self, algorithm: Any = None) -> float: ...
+    def terminate(self) -> None: ...
 
 
 class _SimpleDisplay:
@@ -38,7 +47,9 @@ class _SimpleDisplay:
         pass
 
 
-def _default_filter_optimum(pop: Population, least_infeasible: bool = False):
+def _default_filter_optimum(
+    pop: Population, least_infeasible: bool = False
+) -> Optional[Population]:
     """Local fallback filter_optimum without circular dependencies."""
     try:
         from util.optimum import filter_optimum
@@ -50,7 +61,7 @@ def _default_filter_optimum(pop: Population, least_infeasible: bool = False):
         # Filter feasible
         feas = [ind for ind in pop if ind.feas]
         if len(feas) > 0:
-            F = np.array([ind.F for ind in feas])
+            F: np.ndarray = np.asarray([ind.F for ind in feas])
             if F.shape[1] == 1:
                 best_idx = int(np.argmin(F[:, 0]))
                 return Population.create(feas[best_idx])
@@ -58,19 +69,21 @@ def _default_filter_optimum(pop: Population, least_infeasible: bool = False):
                 # Pareto non-dominated
                 try:
                     from util.nds.non_dominated_sorting import NonDominatedSorting
-                    I = NonDominatedSorting().do(F, only_non_dominated_front=True)
-                    return Population.create([feas[i] for i in I])
+                    indices = np.asarray(
+                        NonDominatedSorting().do(F, only_non_dominated_front=True)
+                    ).reshape(-1)
+                    return Population.create([feas[int(i)] for i in indices])
                 except Exception:
                     return Population.create(feas)
         else:
             if least_infeasible:
-                cvs = [ind.cv if ind.cv is not None else 0.0 for ind in pop]
+                cvs = np.asarray([ind.cv if ind.cv is not None else 0.0 for ind in pop])
                 best_idx = int(np.argmin(cvs))
                 return Population.create(pop[best_idx])
             return None
 
 
-def default_termination(problem: Any):
+def default_termination(problem: Problem) -> _TerminationLike:
     """Default termination criteria."""
     try:
         from core.termination import (
@@ -88,7 +101,7 @@ def default_termination(problem: Any):
                     self.perc = 0.0
                     self.force_termination = False
 
-                def update(self, algorithm: Any) -> float:
+                def update(self, algorithm: Any = None) -> float:
                     if self.force_termination:
                         self.perc = 1.0
                     else:
@@ -96,7 +109,7 @@ def default_termination(problem: Any):
                         self.perc = min(1.0, float(n_gen) / float(self.n_max_gen))
                     return self.perc
 
-                def has_terminated(self) -> bool:
+                def has_terminated(self, algorithm: Any = None) -> bool:
                     return self.perc >= 1.0
 
                 def terminate(self) -> None:
@@ -105,7 +118,9 @@ def default_termination(problem: Any):
             return _FallbackTermination()
 
 
-def _resolve_termination(term: Any, problem: Any):
+def _resolve_termination(
+    term: object | None, problem: Problem
+) -> _TerminationLike | None:
     if term is None:
         return default_termination(problem)
     if isinstance(term, tuple) or isinstance(term, str) or isinstance(term, (int, np.integer)):
@@ -114,7 +129,8 @@ def _resolve_termination(term: Any, problem: Any):
             return get_termination(term)
         except Exception:
             pass
-    return term
+    return cast(_TerminationLike, term)
+
 
 class Algorithm:
     """Base class for population-based optimization algorithms in EmoPyLab."""
@@ -178,8 +194,9 @@ class Algorithm:
         }
 
         # Evolutionary state
-        self.problem = None
-        self.termination = termination
+        self.problem: Problem | None = None
+        self.termination: _TerminationLike | None = None
+        self._termination_request = termination
         self.output = output
         self.display = display
         self.callback = callback if callback is not None else Callback()
@@ -190,7 +207,7 @@ class Algorithm:
         self.seed = seed
         self.random_state = None
         self.evaluator = evaluator if evaluator is not None else Evaluator()
-        self.history: list = []
+        self.history: list[Algorithm] | None = []
         self.pop: Optional[Population] = None
         self.off: Optional[Population] = None
         self.opt: Optional[Population] = None
@@ -215,17 +232,21 @@ class Algorithm:
         except Exception:
             return np
 
-    def setup(self, problem: Any, verbose: bool = False, progress: bool = False, **kwargs: Any) -> Algorithm:
+    def setup(self, problem: Problem, verbose: bool = False, progress: bool = False, **kwargs: Any) -> Algorithm:
         self.problem = problem
 
         if self.output is not None:
             self.output = copy.deepcopy(self.output)
 
         for key, value in kwargs.items():
+            if key == "termination":
+                # ``setup(..., termination=...)`` overrides the constructor request and is resolved below.
+                self._termination_request = value
+                continue
             setattr(self, key, value)
 
         self.random_state = np.random.default_rng(self.seed)
-        self.termination = _resolve_termination(self.termination, problem)
+        self.termination = _resolve_termination(self._termination_request, problem)
 
         if self.display is None:
             try:
@@ -243,6 +264,13 @@ class Algorithm:
                 self.next()
         except EvaluationBudgetExhausted:
             self._stop_at_budget()
+        if getattr(self.problem, "fe_cap_hit", False) and (self.pop is None or len(self.pop) == 0):
+            limit = getattr(self.termination, "n_max_evals", getattr(self.termination, "n_max_eval", None))
+            self.result()  # disarms the budget of the problem
+            raise ValueError(
+                f"{type(self).__name__}: the budget of {limit} evaluations does not cover the initial sample of this "
+                "algorithm on this problem. Use more evaluations or fewer decision variables."
+            )
         return self.result()
 
     def has_next(self) -> bool:
@@ -254,8 +282,9 @@ class Algorithm:
             return not self.termination.has_terminated()
 
     def finalize(self) -> Any:
-        if self.display is not None and hasattr(self.display, "finalize"):
-            self.display.finalize()
+        finalize = getattr(self.display, "finalize", None)
+        if callable(finalize):
+            finalize()
         return self._finalize()
 
     def next(self) -> None:
@@ -267,7 +296,10 @@ class Algorithm:
             return
         try:
             if infills is not None:
-                self.evaluator.eval(self.problem, infills, algorithm=self)
+                problem = self.problem
+                if problem is None:
+                    raise ValueError("Please call `setup(problem)` before calling next().")
+                self.evaluator.eval(problem, infills, algorithm=self)
                 self.advance(infills=infills)
             else:
                 self.advance()
@@ -304,7 +336,7 @@ class Algorithm:
             return
         remaining = self._remaining_evaluations()
         try:
-            problem.fe_cap = None if remaining is None else int(getattr(problem, "n_fe", 0)) + max(0, remaining)
+            setattr(problem, "fe_cap", None if remaining is None else int(getattr(problem, "n_fe", 0)) + max(0, remaining))
             problem.fe_cap_hit = False
         except Exception:  # noqa: BLE001  (problems with __slots__ simply keep the uncapped behaviour)
             pass
@@ -312,14 +344,15 @@ class Algorithm:
     def _stop_at_budget(self) -> None:
         self._budget_exhausted_mid_generation = True
         try:
-            self.problem.fe_cap = None      # disarm: reference fronts and reporting evaluations are not budgeted
+            if self.problem is not None:
+                setattr(self.problem, "fe_cap", None)  # disarm: reference fronts and reporting evaluations are not budgeted
         except Exception:  # noqa: BLE001
             pass
         if self.termination is not None:
             try:
                 self.termination.terminate()
             except Exception:  # noqa: BLE001
-                self.termination.force_termination = True
+                    setattr(self.termination, "force_termination", True)
         if self.opt is None:
             try:
                 self._set_optimum()
@@ -364,7 +397,7 @@ class Algorithm:
             if remaining is not None:
                 pending = sum(1 for ind in infills if "F" not in (getattr(ind, "evaluated", None) or ()))
                 if 0 < remaining < pending:
-                    infills = infills[:remaining]
+                    infills = cast(Population, infills[:remaining])
         return infills
 
     def advance(self, infills: Optional[Population] = None, **kwargs: Any) -> Any:
@@ -403,7 +436,7 @@ class Algorithm:
     def result(self) -> Result:
         try:
             if self.problem is not None and getattr(self.problem, "fe_cap", None) is not None:
-                self.problem.fe_cap = None  # the run is over: later evaluations of the problem are not budgeted
+                setattr(self.problem, "fe_cap", None)  # the run is over: later evaluations of the problem are not budgeted
         except Exception:  # noqa: BLE001
             pass
         res = Result()
@@ -420,15 +453,15 @@ class Algorithm:
         res.data = self.data
         res.algorithm = self
 
-        opt = self.opt
+        opt: Population | np.ndarray | None = self.opt
         if opt is None or len(opt) == 0:
             if self.pop is not None and len(self.pop) > 0:
                 opt = _default_filter_optimum(self.pop, least_infeasible=True)
             else:
                 opt = None
-        else:
-            feas = opt.get("FEAS") if hasattr(opt, "get") else None
-            if feas is not None and any(x is not None for x in feas):
+        elif isinstance(opt, Population):
+            feas = opt.get("FEAS")
+            if any(x is not None for x in feas):
                 has_feasible = any(bool(x) for x in feas if x is not None)
                 if not has_feasible:
                     if self.return_least_infeasible:
@@ -437,30 +470,28 @@ class Algorithm:
                         opt = None
         res.opt = opt
 
-        if res.opt is None:
+        if opt is None:
             X, F, CV, G, H = None, None, None, None, None
-        else:
-            if hasattr(res.opt, "get"):
-                X = res.opt.get("X")
-                F = res.opt.get("F")
-                CV = res.opt.get("CV")
-                G = res.opt.get("G")
-                H = res.opt.get("H")
-            elif isinstance(res.opt, np.ndarray) and res.opt.dtype != object:
-                F = res.opt
-                X, CV, G, H = None, None, None
-            else:
-                X = np.array([ind.X for ind in res.opt if hasattr(ind, "X")])
-                F = np.array([ind.F for ind in res.opt if hasattr(ind, "F")])
-                CV = np.array([getattr(ind, "CV", None) for ind in res.opt]) if any(hasattr(ind, "CV") for ind in res.opt) else None
-                G = np.array([getattr(ind, "G", None) for ind in res.opt]) if any(hasattr(ind, "G") for ind in res.opt) else None
-                H = np.array([getattr(ind, "H", None) for ind in res.opt]) if any(hasattr(ind, "H") for ind in res.opt) else None
-            if self.problem is not None and getattr(self.problem, "n_obj", 1) == 1 and X is not None and len(X) == 1:
+        elif isinstance(opt, Population):
+            X, F, CV, G, H = cast(
+                tuple[
+                    np.ndarray | None,
+                    np.ndarray | None,
+                    np.ndarray | None,
+                    np.ndarray | None,
+                    np.ndarray | None,
+                ],
+                opt.get("X", "F", "CV", "G", "H"),
+            )
+            if self.problem is not None and getattr(self.problem, "n_obj", 1) == 1 and X is not None and F is not None and len(X) == 1 and len(F) == 1:
                 X, F, CV, G, H = X[0], F[0], (CV[0] if CV is not None else None), (G[0] if G is not None else None), (H[0] if H is not None else None)
+        elif isinstance(opt, np.ndarray):
+            F = opt
+            X, CV, G, H = None, None, None, None
 
         res.X, res.F, res.CV, res.G, res.H = X, F, CV, G, H
         res.problem = self.problem
-        res.history = self.history
+        res.history = cast(list[object], self.history) if self.history is not None else []
         return res
 
     def ask(self) -> Optional[Population]:
@@ -473,7 +504,10 @@ class Algorithm:
     _opt_source: Any = None
 
     def _set_optimum(self) -> None:
-        self.opt = _default_filter_optimum(self.pop, least_infeasible=True)
+        if self.pop is not None:
+            self.opt = _default_filter_optimum(self.pop, least_infeasible=True)
+        else:
+            self.opt = None
         self._opt_source = self.pop
 
     def _post_advance(self) -> None:
@@ -490,11 +524,13 @@ class Algorithm:
             self.display(self)
 
         if self.save_history:
-            _hist, _callback, _display = self.history, self.callback, self.display
+            history = self.history
+            _callback, _display = self.callback, self.display
             self.history, self.callback, self.display = None, None, None
             obj = copy.deepcopy(self)
-            self.history, self.callback, self.display = _hist, _callback, _display
-            self.history.append(obj)
+            self.history, self.callback, self.display = history, _callback, _display
+            if history is not None:
+                history.append(obj)
 
         if self.callback is not None:
             self.callback(self)

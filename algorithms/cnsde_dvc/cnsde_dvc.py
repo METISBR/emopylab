@@ -50,8 +50,11 @@ class CNSDEDVC(LoopAlgorithm):
         N, F = self.N, objs(pop)
         if robust:
             X = decs(pop)
-            Fp, _ = self.problem.perturb(X, rng=self.rng)[:2]
-            dr = np.sum(np.abs(Fp.mean(axis=0) - F), axis=1)
+            if hasattr(self.problem, "perturb"):
+                Fp, _ = self.problem.perturb(X, rng=self.rng)[:2]
+                dr = np.sum(np.abs(Fp.mean(axis=0) - F), axis=1)
+            else:                               # not a robust problem: no disturbance to measure
+                dr = np.zeros(len(F))
             dr[dr <= self.eta] = 0
             front, maxf = nd_sort(F, dr[:, None], N)
         else:

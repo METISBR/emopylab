@@ -167,7 +167,7 @@ class LRMOEA(LoopAlgorithm):
     def _final(self):
         N, W, arch, score = self.N, self.W.copy(), self.arch, self.score
         if len(arch) <= N:
-            return self.evaluate(arch.x)
+            return self.solutions_uncharged(arch.x)          # already evaluated during the run
         RF, MF = [], []
         while len(W) > 0 and len(arch) > len(W):
             F = arch.obj
@@ -193,7 +193,10 @@ class LRMOEA(LoopAlgorithm):
                 break
             arch = arch.take(np.delete(np.arange(len(arch)), rch))
             W = np.delete(W, wr, axis=0)
-        return self.evaluate(np.array(RF) * np.array(MF))
+        return self.solutions_uncharged(np.array(RF) * np.array(MF))
+
+    def finish(self):
+        self.pop = self._final()
 
     def step(self):
         N, rng = self.N, self.rng
@@ -206,5 +209,3 @@ class LRMOEA(LoopAlgorithm):
         first = self.front == 1
         tem = _Arch(self.Dec[first], self.Mask[first], objs(self.pop)[first])
         self.arch = self._arch_update(tem)
-        if self.FE >= self.max_FE:
-            self.pop = self._final()

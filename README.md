@@ -34,6 +34,24 @@ If you utilize **EmoPyLab** in your scientific research, algorithms, or benchmar
 
 ## Changelog & Release Notes
 
+### [v1.0.10] — 2026-12-22
+Scientific corrections to the catalog, a faster workspace, and light and dark themes.
+
+> **Comparability**: reference fronts changed for MaF1–5, MaF7–15, WFG1–9, LSMOP, GLSMOP, ZCAT ($M > 3$), CF, MW, DAS-CMOP
+> and other families. IGD, IGD+, $\Delta_p$ and HV recorded with earlier releases for them must be recomputed from the saved
+> fronts. DTLZ and ZDT are unchanged. Run times now exclude the start-up of the engine.
+
+* **Reference fronts**: deterministic, and they reach the extreme points of the true front, which the normalization of HV depends on.
+* **Problems**: objectives and domains follow the published definitions in LSCM, ZXH_CF, SMOP3, SMOP7, CF9, DOC and others; new inverted, HYL, SCMOP and constrained single-objective families.
+* **Metrics**: corrected `DeltaP_MLX`, `HV_Torch`, `R2` and the mean, worst-case and per-task indicators.
+* **Algorithms**: a run returns its answer wherever the budget ends; NSGA-III-EHVI rewritten from its definition; new C-TAEA, SPEA2, CMOPSO, DNSGA-II, r-NSGA-II, CMOEA-ACRT and twelve single-objective solvers (ABC, CSO, DE, DOA, FEP, GA, GWO, KMA, MGO, PSO, SA, WOA).
+* **Accelerators**: TC-MaOEA, AdaW, DEA-GNG, RVEA-iGNG and CMOEA-CD no longer fail when MLX or PyTorch (MPS) is the active backend.
+* **Workspace**: light (default) and dark themes, shorter start-up, results saved in the background, one worker pool per campaign, and convergence curves plotted against the recorded function evaluations.
+* **CLI**: `emopylab run` returns a non-zero exit code when a run fails.
+* **Packaging**: the installed package includes the data sets of the real-world problems.
+* **Repository**: it holds the framework only; benchmark scripts and their outputs are no longer included.
+
+
 ### [v1.0.9] — 2026-12-11
 Internal optimization and hardening pass.
 
@@ -60,7 +78,6 @@ Release that accompanies the revised manuscript (*Swarm and Evolutionary Computa
 * **Telemetry**: live window of the last 100 front checkpoints with older ones streamed to a gzip archive; run history stored as append-only gzip JSON lines (`core/execution/telemetry.py`).
 * **Catalog**: one counting rule for every catalog figure (`core.registry.taxonomy.catalog_counts`); every listed entry can be run by its listed name.
 * **Dependencies**: JAX and Plotly are optional (extras `jax` and `gui`).
-* **Reproduction package**: the scripts that generate the tables of the manuscript are in `benchmarks/` and their outputs in `resultados/` (see [Reproducing the Article](#reproducing-the-article)).
 
 ### [v1.0.7] — 2026-10-03
 * **Algorithmic Stability & Integration Fix (Benchmark Readiness)**: Comprehensive architectural robustness applied to specialized algorithms to guarantee seamless execution on continuous single-level benchmarks (e.g., `ZDT1`, `DTLZ1`) during large-scale stress-testing:
@@ -75,7 +92,7 @@ Release that accompanies the revised manuscript (*Swarm and Evolutionary Computa
 * **Direct MCDM Click-to-Select**: Integrated bidirectional `QWebChannel` communication allowing users to click directly on Pareto front solutions in the WebGL plot to inspect and trigger MCDM decision support.
 * **Algorithmic Hardening (RVEA-a, TC-MaOEA, MaACO, DEA-GNG)**: Added canonical implementation of RVEA-a (reference vector adaptation for irregular/degenerate Pareto fronts); enhanced TC-MaOEA with spectral damping and topological neighborhood coupling; added localized niche DE to MaACO; optimized Growing Neural Gas updates in DEA-GNG to linear time.
 * **Hardware & Acceleration Tuning**: Pre-warmed compiled MLX kernels (`@mx.compile`) on Apple Silicon eliminating first-generation JIT delay; refined Torch $\Delta p$ metric formulation; dynamic Das-Dennis partition scaling preventing reference vector explosion in many-objective regimes ($M \ge 4$).
-* **Local LLM Formulation**: Modernized default local LLM engine to `SmolLM2-360M-Instruct` (GGUF), with enhanced port isolation and in-process execution.
+* **Local LLM Formulation**: The local engine discovers the model file in `models/` at run time (no fixed name), with strict port isolation and in-process GGUF execution.
 * **Python 3.14 & Stack Modernization**: Full compatibility with Python 3.14, updated dependency bounds for NumPy 2.x and Numba 0.67+.
 
 ### [v1.0.5] — 2026-09-15
@@ -115,9 +132,8 @@ Release that accompanies the revised manuscript (*Swarm and Evolutionary Computa
 9. [Multi-Criteria Decision Making (MCDM)](#multi-criteria-decision-making-mcdm)
 10. [Statistical Inference & LaTeX Table Synthesis](#statistical-inference--latex-table-synthesis)
 11. [Algorithm & Problem Catalog Taxonomy](#algorithm--problem-catalog-taxonomy)
-12. [Reproducing the Article](#reproducing-the-article)
-13. [Citation](#citation)
-14. [License](#license)
+12. [Citation](#citation)
+13. [License](#license)
 
 ---
 
@@ -183,8 +199,7 @@ Empirical research in Multi- and Many-Objective Optimization ($M \ge 2$) has his
 
 ## Kernel Benchmarks
 
-The figures below are the ones reported in Table 3 of the manuscript. Timings depend on the machine; the scripts in
-`benchmarks/` repeat each measurement and write the raw values to `resultados/`.
+The figures below are the ones reported in Table 3 of the manuscript. Timings depend on the machine.
 
 ### 1. Hypervolume: exact WFG against Fast-MC (Sobol quasi-Monte Carlo), $N = 50$, 30 runs
 
@@ -196,8 +211,7 @@ The figures below are the ones reported in Table 3 of the manuscript. Timings de
 | $M = 6$ | 2,242.91 ms | 8.37 ms | 0.29% | 53.41 ms | 0.06% |
 | $M = 8$ | not run (exponential in $M$) | 5.02 ms | -- | 18.04 ms | -- |
 
-Source: `benchmarks/benchmark_table2_hv.py` → `resultados/table2_hv_benchmark.json`. The dispatcher of the platform
-uses the exact algorithm up to $M \le 5$ and Fast-MC from $M \ge 6$.
+The dispatcher of the platform uses the exact algorithm up to $M \le 5$ and Fast-MC from $M \ge 6$.
 
 ### 2. IGD+ on a tensor backend ($N = 1000$, Apple Silicon MLX)
 
@@ -208,8 +222,6 @@ uses the exact algorithm up to $M \le 5$ and Fast-MC from $M \ge 6$.
 | $M = 8$ | 12.51 ms | 1.76 ms | 7.10× |
 | $M = 15$ | 17.69 ms | 4.14 ms | 4.28× |
 
-Script: `benchmarks/benchmark_table3_igd_backend.py` (measures every installed backend against NumPy).
-
 ### 3. Non-dominated sorting: ENS-BS against classical FNDS (interpreted kernels)
 
 | Configuration | Classical FNDS | ENS-BS | Speedup | Comparisons saved |
@@ -219,8 +231,7 @@ Script: `benchmarks/benchmark_table3_igd_backend.py` (measures every installed b
 | $N = 1000$, $M = 5$ | 300.72 ms | 165.45 ms | 1.82× | 61.5% |
 | $N = 2000$, $M = 3$ | 931.05 ms | 538.89 ms | 1.73× | 68.3% |
 
-Script: `benchmarks/benchmark_table3_ens.py`. Since release 1.0.8 the default sorting path is a compiled ENS-BS
-kernel that returns the same fronts; the script times it next to the two interpreted kernels of the table.
+Since release 1.0.8 the default sorting path is a compiled ENS-BS kernel that returns the same fronts.
 
 ---
 
@@ -256,6 +267,7 @@ pip install -e .
 
 ```python
 from algorithms.nsga2 import NSGA2
+from metrics import evaluate_front
 from problems.registry import get_problem
 from termination.max_gen import MaximumGenerationTermination
 from optimize import minimize
@@ -269,7 +281,7 @@ termination = MaximumGenerationTermination(n_max_gen=200)
 result = minimize(problem, algorithm, termination, seed=42, verbose=True)
 
 print(f"Non-dominated solutions: {len(result.F)}")
-print(f"Quality Indicators: {result.metrics}")
+print(f"Quality Indicators: {evaluate_front(result.F, pf_true=problem.pareto_front())}")
 ```
 
 ### 2. Multi-Seed Campaign via Headless CLI
@@ -409,9 +421,9 @@ corrected decision symbol. `analyze_campaign()` in `core.analysis.stat_tests` re
 
 ## Algorithm & Problem Catalog Taxonomy
 
-Release 1.0.8 holds 303 catalog entries under `algorithms/` and 63 benchmark problem classes. Of the 303 entries,
-285 are Python adaptations of algorithms distributed with PlatEMO v4.14 and keep its naming
-(`core/registry/platemo_map.py` lists them with their PlatEMO names), 32 belong to the MOEA/D family, and one
+Release 1.0.10 holds 321 catalog entries under `algorithms/` and 586 benchmark problem classes. Of the 321 entries,
+285 implement algorithms published by the scientific community, each citing its original article
+(`core/registry/community_catalog.py` lists them with their usual names), 32 belong to the MOEA/D family, and one
 (`community_utils`) is the package of utilities those adaptations share.
 
 ```bash
@@ -434,27 +446,6 @@ emopylab list --category taxonomy
 
 ---
 
-## Reproducing the Article
-
-Each table of the manuscript that reports a measurement has a script in `benchmarks/` and a raw output in
-`resultados/`. Scripts are run from the repository root.
-
-| Table | Script | Output | Protocol recorded in the output |
-|:---|:---|:---|:---|
-| Table 3, Panel A (hypervolume) | `benchmarks/benchmark_table2_hv.py` | `resultados/table2_hv_benchmark.json` | $N = 50$, 30 fronts per $M$, one untimed warm-up |
-| Table 3, Panel B (IGD+ backends) | `benchmarks/benchmark_table3_igd_backend.py` | written on demand | every installed backend against NumPy |
-| Table 3, Panel C (sorting) | `benchmarks/benchmark_table3_ens.py` | written on demand | FNDS, interpreted ENS-BS, compiled ENS-BS |
-| Table 4 (Santos Dumont campaign) | `benchmarks/consolidate_lncc_results.py` | `resultados/lncc_clean_statistical_results.json`, `resultados/table_clean_lncc_scientific.tex` | statistics over `resultados/lncc/` (4 solvers, $M \in \{5, 8, 10\}$, $N = 100$, 250 generations, 30 runs) |
-| Table 4 (campaign configuration) | `benchmarks/run_lncc_campaign.py` | sidecars under `results/lncc/` | the same configuration on `emopylab benchmark` |
-| Table 5 (pymoo, EvoX) | `benchmarks/run_matched_framework_benchmark.py` | `resultados/matched_framework_benchmark.json` | seeds 1-3, EmoPyLab and pymoo, 100 generations |
-| | | `resultados/matched_framework_benchmark_v2.json` | seeds 1-30, EmoPyLab, pymoo and EvoX, budget matched by evaluations, per-seed values and tests |
-| Table 6 (welded beam) | `benchmarks/run_welded_beam_mcdm.py` | `resultados/welded_beam_mcdm.json` | NSGA-II, $N = 100$, 500 generations, seed 42 |
-| Worker scaling | `benchmarks/benchmark_worker_scaling.py` | written on demand | 1, 2, 4, ... workers with and without thread control |
-
-`resultados/lncc/` holds the consolidated outcome of the cluster campaign (mean and standard deviation per cell).
-`emopylab verify <directory>` recomputes the checksums of any campaign written by the CLI.
-
----
 ## Citation
 
 If you utilize **EmoPyLab** in your scientific research, algorithms, or benchmark evaluations, please cite:
@@ -475,7 +466,7 @@ If you utilize **EmoPyLab** in your scientific research, algorithms, or benchmar
   title   = {{EmoPyLab: A High-Throughput Benchmarking Ecosystem and Open-Source Decision Platform for Evolutionary Many-Objective Optimization}},
   month   = {11},
   year    = {2026},
-  version = {1.0.9},
+  version = {1.0.10},
   url     = {https://github.com/METISBR/emopylab},
   license = {MIT}
 }

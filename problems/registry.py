@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 from typing import Any
 from core.problem import Problem
+from problems._catalog import CATALOG
 
 
 __all__ = ["get_problem", "list_problem_names", "register_problem"]
@@ -20,10 +21,11 @@ def register_problem(name: str, cls: type[Problem]) -> None:
 def list_problem_names() -> list[str]:
     """List all registered and built-in benchmark problem names."""
     names: set[str] = set(_PROBLEM_REGISTRY.keys())
+    names.update(CATALOG)
     names.update(f"zdt{i}" for i in range(1, 7))
     names.update(f"zdt{i}_jax" for i in range(1, 7))
     names.update(f"dtlz{i}" for i in range(1, 8))
-    names.update(["c1_dtlz1", "c1_dtlz3", "c2_dtlz2", "c3_dtlz1", "c3_dtlz4"])
+    names.update(["c1_dtlz1", "c1_dtlz3", "c2_dtlz2", "c3_dtlz4"])
     names.update(f"wfg{i}" for i in range(1, 10))
     names.update(f"maf{i}" for i in range(1, 16))
     names.update(f"imop{i}" for i in range(1, 9))
@@ -38,6 +40,10 @@ def get_problem(name: str, *args: Any, **kwargs: Any) -> Problem:
 
     if key in _PROBLEM_REGISTRY:
         return _PROBLEM_REGISTRY[key](*args, **kwargs)
+
+    if key in CATALOG:
+        module, class_name = CATALOG[key]
+        return getattr(importlib.import_module(module), class_name)(*args, **kwargs)
 
     # Auto-resolve standard suites
     # 1. ZDT

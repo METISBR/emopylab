@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from algorithms.community_utils.base import LoopAlgorithm, cons, decs, objs, tournament
+from algorithms.community_utils.base import cons, decs, LoopAlgorithm, merge_unique, objs, tournament
 from algorithms.community_utils.sparse_mask import group_operator_half, nsga2_mask_selection, probe_variables, ts
 from algorithms.kl_nsga_ii.kl_nsga_ii import changed
 from core.population import Population
@@ -151,6 +151,10 @@ class DMMOEA(LoopAlgorithm):
                         off[i, idx[t]] = 1
         return off_dec, off
 
+    def finish(self):
+        if self.all_pop is not None:
+            self.pop = merge_unique(self.all_pop, self.pop)
+
     def step(self):
         N, rng = self.N, self.rng
         if changed(self, self.pop):
@@ -170,5 +174,3 @@ class DMMOEA(LoopAlgorithm):
         off = self.evaluate(off_dec * off_mask)
         self.pop, self.Dec, self.Mask, self.front, self.crowd = nsga2_mask_selection(
             Population.merge(self.pop, off), np.vstack([self.Dec, off_dec]), np.vstack([self.Mask, off_mask]), N)
-        if self.FE >= self.max_FE and self.all_pop is not None:
-            self.pop = Population.merge(self.all_pop, self.pop)

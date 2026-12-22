@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from algorithms.community_utils.base import LoopAlgorithm, decs, nd_sort, objs, pdist2
+from algorithms.community_utils.base import LoopAlgorithm, merge_unique, decs, nd_sort, objs, pdist2
 from core.population import Population
 
 ALGORITHM_FLAGS = {'NSLS': {'integer', 'multi', 'real'}}
@@ -52,7 +52,7 @@ class NSLS(LoopAlgorithm):
 
     def _operator(self, pop):
         rng = self.rng
-        pop = pop.copy(deep=False)
+        pop = self.refined = pop.copy(deep=False)
         N, D = len(pop), self.D
         for i in range(N):
             for d in range(D):
@@ -71,6 +71,13 @@ class NSLS(LoopAlgorithm):
                 pop[i] = w[pick]
         return pop
 
+    refined = None      # solutions of the current generation, which costs 2 * N * D evaluations
+
+    def finish(self):
+        if self.refined is not None:        # the budget ended inside a generation: keep the solutions already refined
+            self.pop = _environmental_selection(merge_unique(self.pop, self.refined), self.N, self.rng)
+
     def step(self):
         off = self._operator(self.pop)
         self.pop = _environmental_selection(Population.merge(self.pop, off), self.N, self.rng)
+        self.refined = None

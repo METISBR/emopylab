@@ -15,24 +15,8 @@ if str(ROOT_DIR) not in sys.path:
 # ===========================================================================
 # 1. EmoPyLab Metadata Definitions
 # ===========================================================================
-# EmoPyLab metadata definition for algorithm, problem, and metric discovery.
-
-EMOPYLAB_ALGORITHMS = [
-    {"class_name": "NSGA2", "name": "NSGA-II"},
-    {"class_name": "NSGA3", "name": "NSGA-III"},
-    {"class_name": "RVEA", "name": "RVEA"},
-    {"class_name": "MOEAD", "name": "MOEA/D"},
-    {"class_name": "AGE_MOEA", "name": "AGE-MOEA"},
-    {"class_name": "AGE_MOEA2", "name": "AGE-MOEA-II"},
-    {"class_name": "CTAEA", "name": "C-TAEA"},
-    {"class_name": "SMSEMOA", "name": "SMS-EMOA"},
-    {"class_name": "SPEA2", "name": "SPEA2"},
-    {"class_name": "DNV_MaOEA", "name": "DNV-MaOEA"},
-    {"class_name": "SSW", "name": "SSW"},
-    {"class_name": "SSW2", "name": "SSW-II"},
-    {"class_name": "SSWCMA", "name": "SSWCMA"},
-    {"class_name": "UNSGA3", "name": "U-NSGA-III"},
-]
+# EmoPyLab metadata definition for problem and metric discovery.
+# Algorithm display names come from the dynamic catalog (``discover_algorithm_specs``).
 
 EMOPYLAB_PROBLEMS = {
     "dtlz": ["dtlz1", "dtlz2", "dtlz3", "dtlz4", "dtlz5", "dtlz6", "dtlz7"],
@@ -52,326 +36,15 @@ EMOPYLAB_METRICS = {
 
 
 # ===========================================================================
-# 2. EmoPyLab Multiprocessing Trial Worker
+# 2. Multiprocessing Trial Worker
 # ===========================================================================
-
-
-
-import importlib
-import inspect
-import sys
-import time
-from pathlib import Path
-from typing import Any
-
-import numpy as np
-
-
-_ALLOWED_ALGO_PREFIXES = ("algorithms.", "core.")
-_ALLOWED_PROBLEM_PREFIXES = ("problems.", "core.")
-
-
-# ---------------------------------------------------------------------------
-# Utilitários de instanciação (replicados de EmoPyLab sem dependência Qt)
-# ---------------------------------------------------------------------------
-
-def _is_allowed_worker_module(module_name: str, allowed_prefixes: tuple[str, ...]) -> bool:
-    module = str(module_name or "").strip()
-    if not module or module.startswith(".") or "/" in module or "\\" in module:
-        return False
-    return any(module.startswith(prefix) for prefix in allowed_prefixes)
-
-
-def _positive_int(value: Any, default: int = 1, minimum: int = 0) -> int:
-    try:
-        v = int(value)
-    except (TypeError, ValueError):
-        return max(minimum, default)
-    return max(minimum, v)
-
-
-def _worker_build_reference_dirs(n_obj: int, target: int) -> np.ndarray:
-    """Gera reference directions via das-dennis (idêntico ao EmoPyLab)."""
-    target = max(2, int(target))
-    n_obj = max(2, int(n_obj))
-    try:
-        from util.ref_dirs import get_reference_directions
-    except Exception:
-        rng = np.random.default_rng(42)
-        dirs = rng.random((target, n_obj))
-        dirs /= np.sum(dirs, axis=1, keepdims=True)
-        return dirs
-
-    last_dirs = None
-    for partitions in range(1, 120):
-        try:
-            dirs = np.asarray(
-                get_reference_directions("das-dennis", n_obj, n_partitions=partitions),
-                dtype=float,
-            )
-        except Exception:
-            break
-        last_dirs = dirs
-        if dirs.shape[0] >= target:
-            return dirs
-
-    if last_dirs is not None and last_dirs.size:
-        return last_dirs
-
-    rng = np.random.default_rng(42)
-    dirs = rng.random((target, n_obj))
-    dirs /= np.sum(dirs, axis=1, keepdims=True)
-    return dirs
-
-
-def _worker_instantiate_algorithm(cls: Any, config: dict[str, Any]) -> Any:
-    """Instancia algoritmo a partir de config (idêntico ao EmoPyLab.instantiate_algorithm_class)."""
-    pop_size = int(config.get("pop_size", 100))
-    n_obj = int(config.get("n_obj", 2))
-    n_inds = int(config.get("n_inds", pop_size))
-
-    sig = inspect.signature(cls.__init__)
-    kwargs: dict[str, Any] = {}
-
-    prepared = {
-        "pop_size": pop_size,
-        "n_inds": n_inds,
-        "ref_dirs": _worker_build_reference_dirs(n_obj=n_obj, target=max(12, pop_size)),
-        "n_neighbors": max(2, min(20, pop_size // 4)),
-        "prob_neighbor_mating": 0.9,
-        "weights": np.ones(max(1, n_obj), dtype=float) / max(1, n_obj),
-        "ref_points": np.vstack(
-            [np.full(max(1, n_obj), 0.2, dtype=float), np.full(max(1, n_obj), 0.8, dtype=float)]
-        ),
-    }
-
-    # Converte campos numpy-like de list → ndarray no config
-    # (serializados via .tolist() para pickle/IPC)
-    _numpy_fields = ("ref_dirs", "weights", "ref_points")
-    for nf in _numpy_fields:
-        if nf in config and config[nf] is not None and isinstance(config[nf], list):
-            config[nf] = np.asarray(config[nf], dtype=float)
-
-    # Se ref_dirs veio no config, usa ele (não recalcula)
-    if "ref_dirs" in config and config["ref_dirs"] is not None:
-        prepared["ref_dirs"] = config["ref_dirs"]
-
-    operator_params = ["crossover", "mutation", "selection", "repair", "sampling"]
-
-    for name, param in list(sig.parameters.items())[1:]:
-        if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
-            continue
-        if name in kwargs:
-            continue
-        if name in operator_params:
-            continue
-        if name in config:
-            kwargs[name] = config[name]
-        elif name in prepared:
-            kwargs[name] = prepared[name]
-        elif param.default is not inspect._empty:
-            continue
-        else:
-            raise RuntimeError(f"{cls.__name__} requires unsupported init parameter: '{name}'")
-
-    return cls(**kwargs)
-
-
-def _extract_front(F: Any) -> np.ndarray:
-    """Extrai fronteira não-dominada de F."""
-    if F is None:
-        return np.empty((0, 0), dtype=float)
-    arr = np.asarray(F, dtype=float)
-    if arr.ndim == 1:
-        arr = arr[None, :]
-    if arr.size == 0:
-        return arr
-    try:
-        from util.nds.non_dominated_sorting import NonDominatedSorting
-        nds = NonDominatedSorting()
-        idx = nds.do(arr, only_non_dominated_front=True)
-        return np.asarray(arr[idx], dtype=float)
-    except Exception:
-        return arr
-
-def _extract_pop_data(pop: Any) -> dict[str, Any]:
-    """Extrai dados serializáveis contíguos de uma Population."""
-    data: dict[str, Any] = {}
-    if pop is None:
-        return data
-    from core.tensor.backend import to_numpy
-    for field in ("F", "X", "G", "H", "CV", "feasible"):
-        try:
-            val = pop.get(field)
-            if val is not None:
-                arr = to_numpy(val)
-                data[field] = np.ascontiguousarray(arr) if isinstance(arr, np.ndarray) else np.asarray(arr)
-            else:
-                data[field] = None
-        except Exception:
-            data[field] = None
-    return data
-
-
-# ---------------------------------------------------------------------------
-# Função worker principal (top-level, serializável, sem Qt)
-# ---------------------------------------------------------------------------
-
-def run_trial_in_process(
-    *,
-    algo_module: str,
-    algo_class_name: str,
-    algo_spec_id: str,
-    algo_spec_name: str,
-    problem_source: str,
-    problem_name: str,
-    problem_module: str,
-    problem_class_name: str,
-    problem_kwargs: dict[str, Any],
-    runtime_cfg: dict[str, Any],
-    seed: int,
-    max_fe: int,
-    run_index: int,
-    n_runs: int,
-    project_root: str,
-) -> dict[str, Any]:
-    """
-    Executa um trial completo em subprocesso isolado.
-
-    Retorna dict serializável com resultados brutos.
-    Métricas são calculadas no processo principal (QThread).
-    """
-    # Validate project_root before inserting into sys.path
-    _project_path = Path(project_root).resolve()
-    if not _project_path.is_dir():
-        raise RuntimeError(
-            f"project_root is not a valid directory: {project_root}"
-        )
-    _root_str = str(_project_path)
-    if _root_str not in sys.path:
-        sys.path.insert(0, _root_str)
-
-    import warnings
-    warnings.filterwarnings("ignore", category=RuntimeWarning)
-    warnings.filterwarnings("ignore", category=DeprecationWarning)
-
-    from optimize import minimize
-    from termination import get_termination
-
-    if not _is_allowed_worker_module(problem_module, _ALLOWED_PROBLEM_PREFIXES):
-        raise RuntimeError(
-            f"Módulo de problema não permitido: '{problem_module}'. "
-            f"Prefixos aceitos: {_ALLOWED_PROBLEM_PREFIXES}"
-        )
-    if not _is_allowed_worker_module(algo_module, _ALLOWED_ALGO_PREFIXES):
-        raise RuntimeError(
-            f"Módulo de algoritmo não permitido: '{algo_module}'. "
-            f"Prefixos aceitos: {_ALLOWED_ALGO_PREFIXES}"
-        )
-
-    # ---- Criar problema ----
-    problem = None
-    backend_code = "cpu"
-    backend_label = "CPU"
-    if problem_source in ("emopylab", "builtin", "local"):
-        try:
-            from problems import get_problem
-            problem = get_problem(problem_name, **problem_kwargs)
-        except Exception as exc:
-            raise RuntimeError(f"Falha ao criar problema '{problem_name}': {exc}") from exc
-    else:
-        try:
-            mod = importlib.import_module(problem_module)
-            cls = getattr(mod, problem_class_name)
-            if hasattr(cls, "__call__") and not inspect.isclass(cls):
-                problem = cls(runtime_cfg)
-            else:
-                # Instanciar problema local
-                problem_sig = inspect.signature(cls.__init__)
-                problem_kwargs_filtered = {}
-                for pname, pparam in list(problem_sig.parameters.items())[1:]:
-                    if pparam.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
-                        continue
-                    if pname in runtime_cfg:
-                        problem_kwargs_filtered[pname] = runtime_cfg[pname]
-                    elif pname in problem_kwargs:
-                        problem_kwargs_filtered[pname] = problem_kwargs[pname]
-                problem = cls(**problem_kwargs_filtered)
-        except Exception as exc:
-            raise RuntimeError(
-                f"Falha ao criar problema local '{problem_module}.{problem_class_name}': {exc}"
-            ) from exc
-
-    if problem is None:
-        raise RuntimeError(f"Problema não pôde ser criado: {problem_name}")
-
-    # ---- Criar algoritmo ----
-    try:
-        algo_mod = importlib.import_module(algo_module)
-        algo_cls = getattr(algo_mod, algo_class_name)
-        algorithm = _worker_instantiate_algorithm(algo_cls, runtime_cfg)
-    except Exception as exc:
-        raise RuntimeError(
-            f"Falha ao criar algoritmo '{algo_module}.{algo_class_name}': {exc}"
-        ) from exc
-
-    # ---- Executar minimize ----
-    termination = get_termination("n_eval", max_fe)
-    start = time.perf_counter()
-    result = minimize(
-        problem,
-        algorithm,
-        termination=termination,
-        seed=seed,
-        verbose=False,
-        save_history=False,
-        copy_algorithm=False,
-    )
-    elapsed = time.perf_counter() - start
-
-    # ---- Extrair resultados serializáveis ----
-    final_F = result.F
-    final_front = _extract_front(final_F)
-
-    final_pop = getattr(result, "pop", None)
-    if final_pop is None:
-        final_pop = getattr(getattr(result, "algorithm", None), "pop", None)
-
-    pop_data = _extract_pop_data(final_pop)
-
-    # Se final_front vazio, tenta do pop
-    if final_front.size == 0 and pop_data.get("F") is not None:
-        final_front = _extract_front(np.array(pop_data["F"]))
-
-    evaluations = -1
-    try:
-        evaluations = int(result.algorithm.evaluator.n_eval)
-    except Exception:
-        pass
-
-    backend_effective = str(getattr(algorithm, "array_backend_effective", "numpy")).strip().lower()
-    actual_gpu = bool(getattr(algorithm, "use_gpu", False))
-    if backend_effective == "mlx":
-        backend_code = "mlx"
-        backend_label = "MLX"
-    elif actual_gpu or backend_effective == "jax":
-        backend_code = "gpu"
-        backend_label = "GPU"
-
-    return {
-        "algo_spec_id": algo_spec_id,
-        "algo_spec_name": algo_spec_name,
-        "run_index": run_index,
-        "seed": seed,
-        "time_s": float(elapsed),
-        "evaluations": evaluations,
-        "backend_code": backend_code,
-        "backend_label": backend_label,
-        "final_front": np.ascontiguousarray(final_front) if final_front is not None else np.empty((0, 0)),
-        "final_population": pop_data,
-        "final_F": np.ascontiguousarray(final_F) if final_F is not None else None,
-    }
-
+# The worker lives in a module without Qt, so campaign processes do not load the interface.
+from core.execution.trial_worker import (  # noqa: E402
+    TrialPool,
+    run_trial_in_process,
+    trial_pool,
+)
+from core.execution.threads import warm_up_engine  # noqa: E402
 
 
 # ===========================================================================
@@ -392,14 +65,16 @@ import os
 import pkgutil
 import re
 import sys
+import threading
 import time
 import types
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from datetime import datetime
 from functools import lru_cache, partial
 from pathlib import Path
-from typing import Any, Callable, cast
+from typing import Any, Callable, Optional, cast
 
 import numpy as np
 
@@ -414,46 +89,19 @@ def to_numpy(value: Any) -> np.ndarray:
             pass
     return np.asarray(value)
 
-try:
-    from PySide6.QtDataVisualization import (
-        Q3DScatter,
-        Q3DInputHandler,
-        QScatter3DSeries,
-        QScatterDataItem,
-        Q3DTheme,
-        QAbstract3DGraph,
-        Q3DCamera,
-        QValue3DAxis as QValue3DAxisVis,
-    )
-    _HAS_Q3D = True
-except (ImportError, Exception):
-    _HAS_Q3D = False
-
-
-
-try:
-    from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as MplCanvas
-    from matplotlib.figure import Figure as MplFigure
-    _HAS_MPL_3D = True
-except ImportError:
-    _HAS_MPL_3D = False
-try:
-    from PySide6.QtCharts import QChart, QChartView, QLineSeries, QScatterSeries, QValueAxis
-    _HAS_QTCHARTS = True
-except ImportError:
-    QChart = QChartView = QLineSeries = QScatterSeries = QValueAxis = None  # type: ignore[assignment,misc]
-    _HAS_QTCHARTS = False
 from core.execution.plotly_bridge import (
+    CHECKPOINT_AXIS_TITLE,
+    EVALUATIONS_AXIS_TITLE,
     PlotlyWidget,
     make_convergence_figure,
     make_multi_convergence_figure,
     make_pareto_figure,
 )
-import plotly.graph_objects as go
-from PySide6.QtCore import QEvent, QObject, Qt, QThread, Signal, Slot, QPropertyAnimation, QEasingCurve, QParallelAnimationGroup, QTimer, QUrl, QRect, QSize
-from PySide6.QtGui import QAction, QBrush, QColor, QFont, QIcon, QPainter, QPen, QPixmap, QDesktopServices, QVector3D
+from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QThread, Signal, Slot, QPropertyAnimation, QEasingCurve, QParallelAnimationGroup, QTimer, QUrl, QRect, QSize
+from PySide6.QtGui import QAction, QBrush, QCloseEvent, QColor, QFont, QIcon, QImage, QPainter, QPen, QPixmap, QDesktopServices, QResizeEvent
 from PySide6.QtWidgets import (
     QApplication,
+    QAbstractButton,
     QAbstractItemView,
     QCheckBox,
     QComboBox,
@@ -491,7 +139,8 @@ from qt_material import apply_stylesheet
 import qtawesome as qta
 
 # Skill: Import centralized styles from styles.py
-from styles import AppStyles as StylesAppStyles
+from styles import AppStyles as StylesAppStyles, retint
+from version import __version__  # noqa: E402
 emopylab_metadata = sys.modules[__name__]
 
 from core.execution.backend_runtime import (
@@ -501,7 +150,7 @@ from core.execution.backend_runtime import (
     detect_mlx_runtime as core_detect_mlx_runtime,
     build_backend_status_text as core_build_backend_status_text,
 )
-from core.execution.qt_bridges import LLMTaskBridge
+from core.execution.qt_bridges import BackgroundCall, BackgroundJsonWriter, LLMTaskBridge
 from core.llm.splash import (
     DEFAULT_BASE_URL as SPLASH_DEFAULT_BASE_URL,
     DEFAULT_MLX_PORT as SPLASH_DEFAULT_MLX_PORT,
@@ -522,10 +171,6 @@ from core.execution.reproducibility import (
 from core.execution.provenance import (
     build_mcdm_record as core_build_mcdm_record,
     environment_fingerprint as core_environment_fingerprint,
-)
-from core.execution.threads import (
-    single_threaded_workers as core_single_threaded_workers,
-    worker_initializer as core_worker_initializer,
 )
 from core.execution.telemetry import (
     DEFAULT_WINDOW as CORE_TELEMETRY_WINDOW,
@@ -587,7 +232,6 @@ BACKEND_OPTIONS: dict[str, str] = {
     "mlx": "MLX (Apple Silicon)",
 }
 
-EMOPYLAB_CATALOG_USER_AGENT = "EmoPyLab-dynamic-registry/2.0"
 
 OPERATOR_CATEGORY_META: dict[str, tuple[str, str, str]] = {
     "crossover": ("operators.crossover", "core.crossover", "Crossover"),
@@ -883,8 +527,6 @@ class PrimaryWorkflowTabBar(QTabBar):
         self.setMinimumHeight(64)
         # Brand artwork painted in the left slot of the bar (transparent PNG).
         logo_path = Path(__file__).resolve().parent / "emopylab.png"
-        if not logo_path.exists():
-            logo_path = Path(__file__).resolve().parent / "emopylab.png"
         self._brand_pixmap = self._trim_transparent_padding(
             QPixmap(str(logo_path))
         )
@@ -897,20 +539,17 @@ class PrimaryWorkflowTabBar(QTabBar):
         if image.isNull() or not image.hasAlphaChannel():
             return pixmap
 
+        image = image.convertToFormat(QImage.Format.Format_RGBA8888)
         width = image.width()
         height = image.height()
-        min_x, min_y = width, height
-        max_x, max_y = -1, -1
-        for y in range(height):
-            for x in range(width):
-                if image.pixelColor(x, y).alpha() > 1:
-                    min_x = min(min_x, x)
-                    min_y = min(min_y, y)
-                    max_x = max(max_x, x)
-                    max_y = max(max_y, y)
-
-        if max_x < min_x or max_y < min_y:
+        rows = np.frombuffer(image.constBits(), dtype=np.uint8).reshape(height, image.bytesPerLine())
+        visible = rows[:, 3:4 * width:4] > 1
+        ys = np.flatnonzero(visible.any(axis=1))
+        xs = np.flatnonzero(visible.any(axis=0))
+        if xs.size == 0:
             return pixmap
+        min_x, max_x = int(xs[0]), int(xs[-1])
+        min_y, max_y = int(ys[0]), int(ys[-1])
 
         padding = 6
         left = max(0, min_x - padding)
@@ -925,7 +564,7 @@ class PrimaryWorkflowTabBar(QTabBar):
             width += self._brand_width()
         return QSize(width, 64)
 
-    def resizeEvent(self, event: object) -> None:
+    def resizeEvent(self, event: QResizeEvent) -> None:
         super().resizeEvent(event)
         self.updateGeometry()
 
@@ -944,10 +583,10 @@ class PrimaryWorkflowTabBar(QTabBar):
         _ = event
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        # Soft dark background for the top header bar (#1E293B / #0F172A slate tone)
-        bar_bg = QColor("#0F172A")
+        # Neutral header surface and border follow the active theme.
+        bar_bg = QColor(AppStyles.PANEL)
         painter.fillRect(self.rect(), bar_bg)
-        painter.setPen(QPen(QColor("#334155"), 1))
+        painter.setPen(QPen(QColor(AppStyles.BORDER), 1))
         painter.drawLine(self.rect().bottomLeft(), self.rect().bottomRight())
         for index in range(self.count()):
             rect = self.tabRect(index)
@@ -991,7 +630,7 @@ class PrimaryWorkflowTabBar(QTabBar):
                 selected_rect = tab_rect.adjusted(6, 8, -6, -8)
                 painter.setPen(Qt.PenStyle.NoPen)
                 # Subtle glow container for active tab
-                painter.setBrush(QColor("#1E293B"))
+                painter.setBrush(QColor(AppStyles.PANEL_ALT))
                 painter.drawRoundedRect(selected_rect, 8, 8)
 
                 underline = QRect(
@@ -1000,7 +639,7 @@ class PrimaryWorkflowTabBar(QTabBar):
                     max(24, selected_rect.width() - 20),
                     3,
                 )
-                painter.setBrush(QColor("#F59E0B"))  # Vibrant gold-amber indicator
+                painter.setBrush(QColor(AppStyles.PRIMARY))
                 painter.drawRoundedRect(underline, 2, 2)
             icon_size = 20
             icon_rect = QRect(
@@ -1025,11 +664,11 @@ class PrimaryWorkflowTabBar(QTabBar):
             painter.setFont(label_font)
             painter.setPen(
                 QColor(
-                    "#F8FAFC"  # High contrast crisp white for active tab
+                    AppStyles.TEXT_PRIMARY
                     if selected and enabled
-                    else "#94A3B8"  # Soft slate muted gray for inactive tabs
+                    else AppStyles.TEXT_MUTED
                     if enabled
-                    else "#475569"
+                    else AppStyles.TEXT_DISABLED
                 )
             )
             text_rect = QRect(tab_rect.left() + 44, tab_rect.top() + 18, tab_rect.width() - 52, 30)
@@ -1040,29 +679,42 @@ class PrimaryWorkflowTabBar(QTabBar):
             )
 
 
+def _settings() -> QSettings:
+    """Per-user preferences of the workspace."""
+    return QSettings("METISBr", "EmoPyLab")
+
+
 def _navigation_icon(name: str) -> QIcon:
     """Create an accessible QtAwesome navigation icon with active/inactive contrast states for dark header."""
     try:
         from core.ui.icons import get_navigation_icon
-        return get_navigation_icon(name, primary_color="#F59E0B", inactive_color="#94A3B8")
+        return get_navigation_icon(name, primary_color=AppStyles.PRIMARY, inactive_color=AppStyles.TEXT_MUTED)
     except Exception:
         try:
-            return qta.icon("fa5s.circle", color="#F59E0B")
+            return qta.icon("fa5s.circle", color=AppStyles.PRIMARY)
         except Exception:
             return QIcon()
 
 
-def app_icon(name: str, color: Optional[str] = None) -> QIcon:
-    """Return a unified QtAwesome icon for UI buttons and views."""
-    col = color or AppStyles.TEXT_PRIMARY
+# Icons already handed out, so that a theme change can redraw them: cache key -> (name, on a filled button).
+_ISSUED_ICONS: dict[int, tuple[str, bool]] = {}
+
+
+def app_icon(name: str, color: Optional[str] = None, *, on_primary: bool = False) -> QIcon:
+    """Return a unified QtAwesome icon for UI buttons and views. ``on_primary``: it sits on a filled button."""
+    col = color or (StylesAppStyles.colors.on_splash_blue if on_primary else AppStyles.TEXT_PRIMARY)
     try:
         from core.ui.icons import get_icon
-        return get_icon(name, color=col)
+        icon = get_icon(name, color=col)
     except Exception:
         try:
-            return qta.icon("fa5s.circle", color=col)
+            icon = qta.icon("fa5s.circle", color=col)
         except Exception:
             return QIcon()
+    if color is None:
+        _ISSUED_ICONS[icon.cacheKey()] = (name, on_primary)
+    return icon
+
 
 def _normalize_algorithm_flags(raw: Any) -> set[str]:
     if raw is None:
@@ -1519,7 +1171,7 @@ def detect_gpu_runtime() -> dict[str, Any]:
         "error": None,
     }
     try:
-        import jax
+        jax = importlib.import_module("jax")
     except Exception as exc:  # noqa: BLE001
         info["error"] = f"JAX not available: {exc}"
         return info
@@ -1651,8 +1303,12 @@ def _attach_module_alias(alias_name: str, module_obj: types.ModuleType) -> None:
         setattr(parent_module, child_name, module_obj)
 
 
+@lru_cache(maxsize=1)
 def _install_legacy_runtime_aliases() -> None:
-    """Ensure core, util, operators, and algorithms are initialized in sys.modules."""
+    """Ensure core, util, operators, and algorithms are initialized in sys.modules.
+
+    Called by the discovery functions, not on import: it loads Numba and SciPy, and the splash comes first.
+    """
     for _real_module in (
         "util.array_backend",
         "core.algorithm",
@@ -1711,9 +1367,6 @@ def _install_legacy_runtime_aliases() -> None:
         setattr(util_pkg, "default_random_state", native_default_random_state)
     except Exception:
         pass
-
-
-_install_legacy_runtime_aliases()
 
 
 def _collect_algorithm_flags(module: Any, entry_name: str, entry_obj: Any) -> set[str]:
@@ -1920,9 +1573,9 @@ _SAFE_MATLAB_EXPR_UNARYOPS: dict[type[ast.unaryop], Callable[[float], float]] = 
     ast.UAdd: lambda a: +a,
     ast.USub: lambda a: -a,
 }
-_SAFE_MATLAB_EXPR_FUNCS: dict[str, Callable[..., float]] = {
-    "max": max,
-    "min": min,
+_SAFE_MATLAB_EXPR_FUNCS: dict[str, Callable[..., Any]] = {
+    "max": lambda *values: float(max(values)),
+    "min": lambda *values: float(min(values)),
     "abs": abs,
     "round": round,
     "int": int,
@@ -1976,7 +1629,8 @@ def _safe_numeric_eval_expr(expr: str) -> float | None:
             if fn is None or not callable(fn):
                 raise ValueError("unsupported function")
             args = [float(_eval(arg)) for arg in node.args]
-            return float(fn(*args))
+            result: Any = fn(*args)
+            return float(result)
         if isinstance(node, ast.Attribute):
             value = _resolve_attr(node)
             if isinstance(value, (int, float)):
@@ -1993,14 +1647,6 @@ def _safe_numeric_eval_expr(expr: str) -> float | None:
     except Exception:  # noqa: BLE001
         return None
     return out if math.isfinite(out) else None
-
-
-def _urlopen_http_only(req: urllib.request.Request, *, timeout: float):
-    url = str(getattr(req, "full_url", "") or "")
-    parsed = urllib.parse.urlparse(url)
-    if parsed.scheme not in {"http", "https"}:
-        raise ValueError(f"Unsupported URL scheme for remote fetch: {parsed.scheme or '<empty>'}")
-    return urllib.request.urlopen(req, timeout=timeout)  # nosec B310
 
 
 def _discover_matlab_problem_catalog(base_dir: Path, warnings: list[str]) -> list[dict[str, Any]]:
@@ -2501,103 +2147,6 @@ def _extract_class_names_from_module_source(
     return names
 
 
-def _extract_class_names_from_python_source(source: str, base_name_hints: set[str]) -> list[str]:
-    if not source:
-        return []
-    try:
-        tree = ast.parse(source)
-    except Exception:  # noqa: BLE001
-        return []
-
-    names: list[str] = []
-    hint_lower = {hint.lower() for hint in base_name_hints}
-    for node in tree.body:
-        if not isinstance(node, ast.ClassDef):
-            continue
-        if node.name.startswith("_"):
-            continue
-        base_names: set[str] = set()
-        for base in node.bases:
-            if isinstance(base, ast.Name):
-                base_names.add(base.id.lower())
-            elif isinstance(base, ast.Attribute):
-                base_names.add(base.attr.lower())
-        if base_names & hint_lower:
-            names.append(node.name)
-    return names
-
-
-@lru_cache(maxsize=1)
-def _fetch_emopylab_catalog_tree_paths() -> tuple[str, ...]:
-    req = urllib.request.Request(
-        EMOPYLAB_CATALOG_API_TREE_URL,
-        headers={"User-Agent": EMOPYLAB_CATALOG_USER_AGENT},
-    )
-    try:
-        with _urlopen_http_only(req, timeout=12.0) as response:
-            payload = json.loads(response.read().decode("utf-8"))
-    except Exception:  # noqa: BLE001
-        return tuple()
-
-    paths: list[str] = []
-    for entry in payload.get("tree", []) if isinstance(payload, dict) else []:
-        if not isinstance(entry, dict):
-            continue
-        if entry.get("type") != "blob":
-            continue
-        path = str(entry.get("path", "")).strip()
-        if path:
-            paths.append(path)
-    return tuple(sorted(paths))
-
-
-def _collect_remote_module_names(
-    folder_prefix: str,
-    module_prefix: str,
-) -> set[str]:
-    modules: set[str] = set()
-    normalized_prefix = folder_prefix.strip("/").replace("\\", "/") + "/"
-    for path in _fetch_emopylab_catalog_tree_paths():
-        if not path.startswith(normalized_prefix):
-            continue
-        if not path.endswith(".py"):
-            continue
-        if path.endswith("/__init__.py"):
-            continue
-        mod = path[:-3].replace("/", ".")
-        if mod.startswith(module_prefix):
-            modules.add(mod)
-    return modules
-
-
-def _module_name_to_repo_path(module_name: str) -> str | None:
-    return None
-
-@lru_cache(maxsize=2048)
-def _fetch_emopylab_catalog_raw_source(repo_path: str) -> str:
-    path = str(repo_path).strip().lstrip("/")
-    if not path:
-        return ""
-    url = f"{EMOPYLAB_CATALOG_RAW_BASE_URL}{path}"
-    req = urllib.request.Request(url, headers={"User-Agent": EMOPYLAB_CATALOG_USER_AGENT})
-    try:
-        with _urlopen_http_only(req, timeout=10.0) as response:
-            return response.read().decode("utf-8", errors="ignore")
-    except Exception:  # noqa: BLE001
-        return ""
-
-
-def _extract_class_names_from_remote_module_source(
-    module_name: str,
-    base_name_hints: set[str],
-) -> list[str]:
-    repo_path = _module_name_to_repo_path(module_name)
-    if not repo_path:
-        return []
-    source = _fetch_emopylab_catalog_raw_source(repo_path)
-    return _extract_class_names_from_python_source(source, base_name_hints)
-
-
 def _is_expected_local_import_failure(message: str | None) -> bool:
     if not message:
         return False
@@ -2981,15 +2530,25 @@ def _build_dynamic_hypervolume_metric(
 def _register_builtin_hypervolume_specs(specs: dict[str, MetricSpec], warnings: list[str]) -> None:
     pass
 
-def discover_algorithm_specs(base_dir: Path, warnings: list[str]) -> dict[str, AlgorithmSpec]:
-    specs: dict[str, AlgorithmSpec] = {}
+# ``report(fraction, item)``: fraction in [0, 1] of the current stage, and what is being loaded.
+ProgressFn = Callable[[float, str], None]
 
-    # Map class name -> display name from metadata for better UI
-    algo_display_names = {item["class_name"]: item["name"] for item in getattr(emopylab_metadata, "EMOPYLAB_ALGORITHMS", [])}
-    algo_display_names_norm = {
-        _normalize_type_name_key(item["class_name"]): item["name"]
-        for item in getattr(emopylab_metadata, "EMOPYLAB_ALGORITHMS", [])
-    }
+
+def _tracked(items: Any, report: ProgressFn | None, low: float = 0.0, high: float = 1.0) -> Any:
+    """Iterate over ``items`` and report the share already visited, mapped to ``[low, high]``."""
+    items = list(items)
+    for index, item in enumerate(items):
+        if report is not None:
+            label = item.stem if isinstance(item, Path) else str(item).rsplit(".", 1)[-1]
+            report(low + (high - low) * index / len(items), label)
+        yield item
+
+
+def discover_algorithm_specs(
+    base_dir: Path, warnings: list[str], report: ProgressFn | None = None
+) -> dict[str, AlgorithmSpec]:
+    _install_legacy_runtime_aliases()
+    specs: dict[str, AlgorithmSpec] = {}
 
     try:
         from core.algorithm import Algorithm
@@ -3028,20 +2587,12 @@ def discover_algorithm_specs(base_dir: Path, warnings: list[str]) -> dict[str, A
                     module_name,
                     {"Algorithm", "GeneticAlgorithm", "EvolutionaryAlgorithm"},
                 )
-                if not fallback_classes:
-                    fallback_classes = _extract_class_names_from_remote_module_source(
-                        module_name,
-                        {"Algorithm", "GeneticAlgorithm", "EvolutionaryAlgorithm"},
-                    )
                 for class_name in fallback_classes:
                     spec_id = f"builtin::{module_name}.{class_name}"
                     if spec_id in specs:
                         continue
 
-                    display_name = algo_display_names.get(
-                        class_name,
-                        algo_display_names_norm.get(_normalize_type_name_key(class_name), class_name),
-                    )
+                    display_name = class_name
 
                     def _lazy_algo_factory(
                         cfg: dict[str, Any],
@@ -3078,10 +2629,7 @@ def discover_algorithm_specs(base_dir: Path, warnings: list[str]) -> dict[str, A
                 if spec_id in specs:
                     continue
 
-                display_name = algo_display_names.get(
-                    cls.__name__,
-                    algo_display_names_norm.get(_normalize_type_name_key(cls.__name__), cls.__name__),
-                )
+                display_name = cls.__name__
 
                 specs[spec_id] = AlgorithmSpec(
                     id=spec_id,
@@ -3098,7 +2646,7 @@ def discover_algorithm_specs(base_dir: Path, warnings: list[str]) -> dict[str, A
         warnings.append(f"algorithms discovery failed: {exc}")
 
     folder = base_dir / "algorithms"
-    for py_file in sorted(folder.rglob("*.py")):
+    for py_file in _tracked(sorted(folder.rglob("*.py")), report):
         rel_file = py_file.relative_to(folder)
         if "__pycache__" in rel_file.parts:
             continue
@@ -3194,9 +2742,12 @@ def discover_algorithm_specs(base_dir: Path, warnings: list[str]) -> dict[str, A
 
     return specs
 
-def discover_problem_specs(base_dir: Path, warnings: list[str]) -> dict[str, ProblemSpec]:
+def discover_problem_specs(
+    base_dir: Path, warnings: list[str], report: ProgressFn | None = None
+) -> dict[str, ProblemSpec]:
+    _install_legacy_runtime_aliases()
     specs: dict[str, ProblemSpec] = {}
-    chosen_by_name: dict[str, tuple[str, tuple[int, int, int]]] = {}
+    chosen_by_name: dict[str, tuple[str, tuple[int, int, int, int, int]]] = {}
     dedup_dropped = 0
     unavailable_runtime_warnings_emitted: set[str] = set()
 
@@ -3266,7 +2817,7 @@ def discover_problem_specs(base_dir: Path, warnings: list[str]) -> dict[str, Pro
         )
 
     folder = base_dir / "problems"
-    for py_file in sorted(folder.rglob("*.py")):
+    for py_file in _tracked(sorted(folder.rglob("*.py")), report):
         rel_file = py_file.relative_to(folder)
         if "__pycache__" in rel_file.parts:
             continue
@@ -3574,7 +3125,7 @@ def discover_problem_specs(base_dir: Path, warnings: list[str]) -> dict[str, Pro
             default_n_obj=default_n_obj,
             factory=_missing_problem_factory,
         )
-        chosen_by_name[key] = (spec_id, (-1, -1, -1))
+        chosen_by_name[key] = (spec_id, (-1, -1, -1, -1, -1))
         placeholder_added += 1
 
         if not name.upper().endswith("_JAX"):
@@ -3604,7 +3155,7 @@ def discover_problem_specs(base_dir: Path, warnings: list[str]) -> dict[str, Pro
                     default_n_obj=default_n_obj,
                     factory=_missing_problem_factory_jax,
                 )
-                chosen_by_name[jax_key] = (jax_spec_id, (-1, -1, -1))
+                chosen_by_name[jax_key] = (jax_spec_id, (-1, -1, -1, -1, -1))
                 placeholder_added += 1
 
     if placeholder_added > 0:
@@ -3618,11 +3169,15 @@ def discover_problem_specs(base_dir: Path, warnings: list[str]) -> dict[str, Pro
     return specs
 
 
-def discover_metric_specs(base_dir: Path, warnings: list[str]) -> dict[str, MetricSpec]:
+def discover_metric_specs(
+    base_dir: Path, warnings: list[str], report: ProgressFn | None = None
+) -> dict[str, MetricSpec]:
+    _install_legacy_runtime_aliases()
     specs: dict[str, MetricSpec] = {}
 
     try:
         from metrics.indicators import Indicator
+        builtin_metric_name_keys: set[str] = set()
         official_metrics = getattr(emopylab_metadata, "EMOPYLAB_METRICS", {})
         module_names: set[str] = set()
         try:
@@ -3633,7 +3188,7 @@ def discover_metric_specs(base_dir: Path, warnings: list[str]) -> dict[str, Metr
             )
         except Exception:
             pass
-        for module_name in sorted(module_names):
+        for module_name in _tracked(sorted(module_names), report, 0.0, 0.9):
             try:
                 module = importlib.import_module(module_name)
             except Exception as exc:  # noqa: BLE001
@@ -3650,8 +3205,6 @@ def discover_metric_specs(base_dir: Path, warnings: list[str]) -> dict[str, Metr
                     warnings.append(f"Could not import {module_name}: {exc}")
 
                 fallback_classes = _extract_class_names_from_module_source(module_name, {"Indicator"})
-                if not fallback_classes:
-                    fallback_classes = _extract_class_names_from_remote_module_source(module_name, {"Indicator"})
 
                 for class_name in fallback_classes:
                     spec_id = f"builtin::{module_name}.{class_name}"
@@ -3723,7 +3276,7 @@ def discover_metric_specs(base_dir: Path, warnings: list[str]) -> dict[str, Metr
         if not folder.exists():
             continue
 
-        for py_file in sorted(folder.rglob("*.py")):
+        for py_file in _tracked(sorted(folder.rglob("*.py")), report, 0.9, 1.0):
             rel_file = py_file.relative_to(folder)
             if "__pycache__" in rel_file.parts:
                 continue
@@ -3820,7 +3373,9 @@ def discover_metric_specs(base_dir: Path, warnings: list[str]) -> dict[str, Metr
 def discover_operator_specs(
     warnings: list[str],
     base_dir: Path | None = None,
+    report: ProgressFn | None = None,
 ) -> dict[str, dict[str, OperatorSpec]]:
+    _install_legacy_runtime_aliases()
     specs: dict[str, dict[str, OperatorSpec]] = {
         category: {} for category in OPERATOR_CATEGORY_META
     }
@@ -3840,9 +3395,6 @@ def discover_operator_specs(
             module_names: set[str] = set(
                 mod_info.name
                 for mod_info in pkgutil.walk_packages(package.__path__, prefix=f"{package_name}.")
-            )
-            module_names.update(
-                _collect_remote_module_names(package_name.replace(".", "/"), f"{package_name}.")
             )
         except Exception as exc:  # noqa: BLE001
             warnings.append(f"Could not enumerate {package_name}: {exc}")
@@ -3865,11 +3417,6 @@ def discover_operator_specs(
                     warnings.append(f"Could not import {module_name}: {exc}")
 
                 fallback_classes = _extract_class_names_from_module_source(module_name, {base_class_name})
-                if not fallback_classes:
-                    fallback_classes = _extract_class_names_from_remote_module_source(
-                        module_name,
-                        {base_class_name},
-                    )
 
                 for class_name in fallback_classes:
                     spec_id = f"builtin::{module_name}.{class_name}"
@@ -3911,11 +3458,13 @@ def discover_operator_specs(
     if base_dir is not None:
         local_ops_root = base_dir / "operators"
         if local_ops_root.exists():
-            for py_file in sorted(local_ops_root.rglob("*.py")):
+            for py_file in _tracked(sorted(local_ops_root.rglob("*.py")), report):
                 rel_file = py_file.relative_to(local_ops_root)
                 if "__pycache__" in rel_file.parts:
                     continue
                 if py_file.name.startswith("_") or py_file.name == "__init__.py":
+                    continue
+                if rel_file.parts[0] == "utility_functions":  # functions shared by the solvers, not operators
                     continue
 
                 module, err = import_module_from_file(py_file, "local_op")
@@ -3978,6 +3527,40 @@ def discover_operator_specs(
     return specs
 
 
+@dataclass
+class Catalog:
+    """Everything the workspace lists, plus the warnings raised while loading it."""
+
+    algorithms: dict[str, AlgorithmSpec]
+    problems: dict[str, ProblemSpec]
+    metrics: dict[str, MetricSpec]
+    operators: dict[str, dict[str, OperatorSpec]]
+    warnings: list[str]
+
+
+def discover_catalog(base_dir: Path, progress: ProgressFn | None = None) -> Catalog:
+    """Load the catalog. Touches no widget, so it can run outside the interface thread."""
+    ensure_plugin_directories(base_dir)
+    warnings: list[str] = []
+
+    def stage(low: float, high: float, kind: str) -> ProgressFn | None:
+        if progress is None:
+            return None
+        return lambda fraction, item: progress(low + (high - low) * fraction, f"{kind}: {item}")
+
+    # The shares follow the measured cost of each stage.
+    catalog = Catalog(
+        algorithms=discover_algorithm_specs(base_dir, warnings, stage(0.0, 0.55, "Algorithms")),
+        problems=discover_problem_specs(base_dir, warnings, stage(0.55, 0.85, "Problems")),
+        metrics=discover_metric_specs(base_dir, warnings, stage(0.85, 0.95, "Metrics")),
+        operators=discover_operator_specs(warnings, base_dir, stage(0.95, 1.0, "Operators")),
+        warnings=warnings,
+    )
+    if progress is not None:
+        progress(1.0, "Catalog loaded")
+    return catalog
+
+
 def discover_all_specs(base_dir: Path) -> tuple[
     dict[str, AlgorithmSpec],
     dict[str, ProblemSpec],
@@ -4024,6 +3607,25 @@ class ExperimentBridge(QObject):
         self.problem_specs = problem_specs
         self.metric_specs = metric_specs
         self._cancelled = False
+        self._pool: TrialPool | None = None
+
+    def _campaign_pool(self, workers: int) -> TrialPool:
+        """The pool shared by every problem of the campaign; starting processes costs seconds."""
+        if self._pool is None:
+            self._pool = trial_pool(workers)
+        return self._pool
+
+    def _close_pool(self, *, wait: bool = True) -> None:
+        pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.shutdown(wait=wait, cancel_futures=True)
+
+    def abort(self) -> None:
+        """Cancel without waiting for the running trials to finish (used when the window closes)."""
+        self._cancelled = True
+        pool = self._pool
+        if pool is not None:
+            pool.terminate()
 
     def _save_results_to_history(self, payload: dict[str, Any]) -> None:
         """
@@ -4083,7 +3685,7 @@ class ExperimentBridge(QObject):
     @staticmethod
     def _resolve_jax_gpu() -> tuple[bool, str]:
         try:
-            import jax
+            jax = importlib.import_module("jax")
         except Exception as exc:  # noqa: BLE001
             return False, f"JAX unavailable: {exc}"
 
@@ -4111,8 +3713,8 @@ class ExperimentBridge(QObject):
         eval_f = getattr(base_problem, "_eval_F", None)
 
         try:
-            import jax
-            import jax.numpy as jnp
+            jax = importlib.import_module("jax")
+            jnp = importlib.import_module("jax.numpy")
             from core.problem import Problem as BaseProblem
         except Exception:  # noqa: BLE001
             return None
@@ -4523,6 +4125,13 @@ class ExperimentBridge(QObject):
 
     def _execute(self) -> dict[str, Any]:
         try:
+            return self._execute_config()
+        finally:
+            self._close_pool()
+
+    def _execute_config(self) -> dict[str, Any]:
+        """Run ``self.config``; with several problems it calls itself once per problem."""
+        try:
             from core.callback import Callback
             from core.optimize import minimize
             from core.termination import get_termination
@@ -4726,7 +4335,7 @@ class ExperimentBridge(QObject):
                     sub_config["__suppress_progress__"] = True
                     self.config = sub_config
 
-                    payload = self._execute()
+                    payload = self._execute_config()
                     if not merged_metrics:
                         merged_metrics = list(payload.get("metrics", []))
 
@@ -5115,6 +4724,9 @@ class ExperimentBridge(QObject):
                 self.metric_map = metric_map
                 self.owner = owner
                 self.fe_history: list[int] = []
+                # Evaluation count at which each value of ``history`` was measured (metrics are sampled, not computed
+                # at every generation, so this is shorter than ``fe_history``).
+                self.metric_fe_history: list[int] = []
                 self.history: dict[str, list[float]] = {name: [] for name in metric_map}
                 # Real-time progress based on n_eval / max_fe
                 self._max_fe = max(1, max_fe)
@@ -5141,6 +4753,10 @@ class ExperimentBridge(QObject):
                     capacity=CORE_TELEMETRY_WINDOW,
                     archive=self._trajectory_archive_path,
                 )
+
+            def x_history(self) -> list[int]:
+                """Abscissa of ``history``; every generation when no metric is tracked."""
+                return list(self.metric_fe_history if self._track_metric_history else self.fe_history)
 
             def _trajectory_archive_path(self) -> Path:
                 safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{self._algo_label}_{self._problem_name}").strip("_")
@@ -5219,6 +4835,7 @@ class ExperimentBridge(QObject):
 
                 metric_snapshot: dict[str, float] = {}
                 if self._track_metric_history:
+                    self.metric_fe_history.append(n_eval)
                     for metric_name, metric_fn in self.metric_map.items():
                         try:
                             value = float(metric_fn(front))
@@ -5249,8 +4866,8 @@ class ExperimentBridge(QObject):
                         else np.asarray(pareto_front, dtype=float).tolist()
                     ),
                     "history": {name: list(values) for name, values in self.history.items()},
-                    "x_history": list(self.fe_history),
-                    "generations": list(self.fe_history),
+                    "x_history": self.x_history(),
+                    "generations": self.x_history(),
                     "timestamp_iso": now_dt.isoformat(),
                     "timestamp_en_us": format_timestamp_en_us(now_dt),
                     "timestamp_epoch": float(now_dt.timestamp()),
@@ -5312,6 +4929,7 @@ class ExperimentBridge(QObject):
             )
             termination = get_termination("n_eval", max_fe)
 
+            warm_up_engine()  # loading the engine is not part of the run time
             start = time.perf_counter()
             result = minimize(
                 problem,
@@ -5367,10 +4985,13 @@ class ExperimentBridge(QObject):
                 except Exception:  # noqa: BLE001
                     metric_values[metric_name] = float("nan")
             evaluations = -1
-            try:
-                evaluations = int(result.algorithm.evaluator.n_eval)
-            except Exception:  # noqa: BLE001
-                pass
+            algorithm_result = getattr(result, "algorithm", None)
+            evaluator = getattr(algorithm_result, "evaluator", None)
+            if evaluator is not None:
+                try:
+                    evaluations = int(evaluator.n_eval)
+                except Exception:  # noqa: BLE001
+                    pass
 
             return {
                 "backend_code": trial_backend_code,
@@ -5379,8 +5000,8 @@ class ExperimentBridge(QObject):
                 "evaluations": evaluations,
                 "metrics": metric_values,
                 "history": callback.history,
-                "x_history": callback.fe_history,
-                "generations": callback.fe_history,
+                "x_history": callback.x_history(),
+                "generations": callback.x_history(),
                 "front_window": callback.front_buffer.summary(),
                 "final_front": final_front,
                 "final_population": {
@@ -5416,6 +5037,7 @@ class ExperimentBridge(QObject):
 
         import concurrent.futures
         import threading
+        from concurrent.futures.process import BrokenProcessPool
 
         lock = threading.Lock()
         recommended_workers, max_supported_workers = resolve_parallel_worker_limits()
@@ -5561,7 +5183,6 @@ class ExperimentBridge(QObject):
 
         if use_process_pool:
             # ===== ProcessPoolExecutor path (isolated subprocesses) =====
-            pass  # run_trial_in_process is defined at module scope
             emit_progress(0, f"Using ProcessPoolExecutor ({parallel_workers} workers)")
             project_root_str = str(Path(__file__).resolve().parent)
 
@@ -5638,149 +5259,147 @@ class ExperimentBridge(QObject):
 
             # Each worker runs one trial on one numerical thread: W workers on a C-core machine must not
             # start W x C BLAS/OpenMP threads (see core.execution.threads).
-            with core_single_threaded_workers(1), concurrent.futures.ProcessPoolExecutor(
-                max_workers=parallel_workers,
-                initializer=core_worker_initializer,
-                initargs=(1,),
-            ) as executor:
-                for algo_spec, run_idx in tasks:
-                    if self._cancelled:
-                        break
+            executor = self._campaign_pool(parallel_workers)
+            for algo_spec, run_idx in tasks:
+                if self._cancelled:
+                    break
 
-                    seed = int(seed_lookup.get((algo_spec.id, int(run_idx)), _random_seed()))
-                    algo_info = _algo_info_for_process(algo_spec)
+                seed = int(seed_lookup.get((algo_spec.id, int(run_idx)), _random_seed()))
+                algo_info = _algo_info_for_process(algo_spec)
 
-                    # Prepare runtime_cfg for the worker without non-serializable objects.
-                    worker_cfg = {
-                        k: v for k, v in runtime_cfg.items()
-                        if isinstance(v, (int, float, str, bool, list, dict, type(None)))
-                    }
-                    worker_cfg["use_gpu"] = execution_backend_code in {"gpu", "mlx"}
-                    worker_cfg["gpu_dtype"] = gpu_dtype
-                    worker_cfg["array_backend"] = "jax" if execution_backend_code == "gpu" else ("mlx" if execution_backend_code == "mlx" else "numpy")
-                    worker_cfg["seed"] = int(seed)
-                    ref_dirs_array = build_reference_dirs(
-                        n_obj=int(effective_n_obj),
-                        target=max(12, int(runtime_cfg.get("pop_size", 100))),
-                    )
-                    worker_cfg["ref_dirs"] = ref_dirs_array.tolist()
+                # Prepare runtime_cfg for the worker without non-serializable objects.
+                worker_cfg = {
+                    k: v for k, v in runtime_cfg.items()
+                    if isinstance(v, (int, float, str, bool, list, dict, type(None)))
+                }
+                worker_cfg["use_gpu"] = execution_backend_code in {"gpu", "mlx"}
+                worker_cfg["gpu_dtype"] = gpu_dtype
+                worker_cfg["array_backend"] = "jax" if execution_backend_code == "gpu" else ("mlx" if execution_backend_code == "mlx" else "numpy")
+                worker_cfg["seed"] = int(seed)
+                ref_dirs_array = build_reference_dirs(
+                    n_obj=int(effective_n_obj),
+                    target=max(12, int(runtime_cfg.get("pop_size", 100))),
+                )
+                worker_cfg["ref_dirs"] = ref_dirs_array.tolist()
 
-                    future = executor.submit(
-                        run_trial_in_process,
-                        algo_module=algo_info["module"],
-                        algo_class_name=algo_info["class_name"],
-                        algo_spec_id=algo_spec.id,
-                        algo_spec_name=algo_spec.name,
-                        problem_source=problem_info["source"],
-                        problem_name=problem_info["name"],
-                        problem_module=problem_info["module"],
-                        problem_class_name=problem_info["class_name"],
-                        problem_kwargs=problem_kwargs,
-                        runtime_cfg=worker_cfg,
-                        seed=seed,
-                        max_fe=max_fe,
-                        run_index=run_idx,
-                        n_runs=n_runs,
-                        project_root=project_root_str,
-                    )
-                    process_futures[future] = (algo_spec, run_idx, seed)
+                future = executor.submit(
+                    run_trial_in_process,
+                    algo_module=algo_info["module"],
+                    algo_class_name=algo_info["class_name"],
+                    algo_spec_id=algo_spec.id,
+                    algo_spec_name=algo_spec.name,
+                    problem_source=problem_info["source"],
+                    problem_name=problem_info["name"],
+                    problem_module=problem_info["module"],
+                    problem_class_name=problem_info["class_name"],
+                    problem_kwargs=problem_kwargs,
+                    runtime_cfg=worker_cfg,
+                    seed=seed,
+                    max_fe=max_fe,
+                    run_index=run_idx,
+                    n_runs=n_runs,
+                    project_root=project_root_str,
+                )
+                process_futures[future] = (algo_spec, run_idx, seed)
 
-                for future in concurrent.futures.as_completed(process_futures):
-                    if self._cancelled:
-                        executor.shutdown(wait=False, cancel_futures=True)
-                        break
+            for future in concurrent.futures.as_completed(process_futures):
+                if self._cancelled:
+                    self._close_pool(wait=False)
+                    break
 
-                    algo_spec, run_idx, seed = process_futures[future]
-                    try:
-                        raw = future.result()
-                    except Exception as exc:
-                        self.warning.emit(f"{algo_spec.label} trial {run_idx} skipped: {exc}")
-                        done_runs_ref[0] += 1
-                        progress = int(100 * done_runs_ref[0] / max(1, total_runs))
-                        emit_progress(progress, f"{algo_spec.label} trial {run_idx} skipped")
-                        continue
+                algo_spec, run_idx, seed = process_futures[future]
+                try:
+                    raw = future.result()
+                except Exception as exc:
+                    if isinstance(exc, BrokenProcessPool):
+                        self._close_pool(wait=False)  # the next problem starts with fresh workers
+                    self.warning.emit(f"{algo_spec.label} trial {run_idx} skipped: {exc}")
+                    done_runs_ref[0] += 1
+                    progress = int(100 * done_runs_ref[0] / max(1, total_runs))
+                    emit_progress(progress, f"{algo_spec.label} trial {run_idx} skipped")
+                    continue
 
-                    # Compute metrics in the QThread (main process).
-                    final_front_raw = raw.get("final_front")
-                    if final_front_raw is not None and len(final_front_raw) > 0:
-                        final_front = np.asarray(final_front_raw, dtype=float)
+                # Compute metrics in the QThread (main process).
+                final_front_raw = raw.get("final_front")
+                if final_front_raw is not None and len(final_front_raw) > 0:
+                    final_front = np.asarray(final_front_raw, dtype=float)
+                else:
+                    final_front = np.empty((0, 0), dtype=float)
+                if final_front.ndim == 1 and final_front.size > 0:
+                    final_front = final_front[None, :]
+
+                final_pop_data = raw.get("final_population", {})
+                final_pop_F = None
+                if final_pop_data.get("F") is not None:
+                    final_pop_F = np.asarray(final_pop_data["F"], dtype=float)
+                elif final_front.size > 0:
+                    final_pop_F = final_front
+
+                final_pop_X = None
+                if final_pop_data.get("X") is not None:
+                    final_pop_X = np.asarray(final_pop_data["X"], dtype=float)
+
+                # Feed metric_context with population data.
+                metric_context["current_population_F"] = final_pop_F
+                metric_context["current_population_X"] = final_pop_X
+                for field in ("G", "H", "CV", "feasible"):
+                    val = final_pop_data.get(field)
+                    if val is not None:
+                        metric_context[f"current_population_{field}"] = np.asarray(val)
                     else:
-                        final_front = np.empty((0, 0), dtype=float)
-                    if final_front.ndim == 1 and final_front.size > 0:
-                        final_front = final_front[None, :]
+                        metric_context[f"current_population_{field}"] = None
 
-                    final_pop_data = raw.get("final_population", {})
-                    final_pop_F = None
-                    if final_pop_data.get("F") is not None:
-                        final_pop_F = np.asarray(final_pop_data["F"], dtype=float)
-                    elif final_front.size > 0:
-                        final_pop_F = final_front
+                metric_values: dict[str, float] = {}
+                for metric_name, metric_fn in active_metrics.items():
+                    try:
+                        metric_values[metric_name] = float(metric_fn(final_front))
+                    except Exception:
+                        metric_values[metric_name] = float("nan")
 
-                    final_pop_X = None
-                    if final_pop_data.get("X") is not None:
-                        final_pop_X = np.asarray(final_pop_data["X"], dtype=float)
+                trial_backend_code = str(raw.get("backend_code", "cpu"))
+                trial_backend_label = str(raw.get("backend_label", cpu_backend_label))
 
-                    # Feed metric_context with population data.
-                    metric_context["current_population_F"] = final_pop_F
-                    metric_context["current_population_X"] = final_pop_X
-                    for field in ("G", "H", "CV", "feasible"):
-                        val = final_pop_data.get(field)
-                        if val is not None:
-                            metric_context[f"current_population_{field}"] = np.asarray(val)
-                        else:
-                            metric_context[f"current_population_{field}"] = None
+                run_payload: dict[str, Any] = {
+                    "problem": (problem_label_override or problem_spec.label),
+                    "problem_id": problem_instance_id,
+                    "base_problem_id": problem_spec.id,
+                    "problem_name": problem_spec.name,
+                    "algorithm": algo_spec.label,
+                    "algorithm_id": algo_spec.id,
+                    "run_index": run_idx,
+                    "seed": seed,
+                    "n_obj": int(effective_n_obj),
+                    "n_var": int(effective_n_var),
+                    "backend": trial_backend_label,
+                    "backend_code": trial_backend_code,
+                    "time_s": _float_or_nan(raw.get("time_s")),
+                    "evaluations": int(raw.get("evaluations", -1)),
+                    "metrics": metric_values,
+                    "history": {},
+                    "generations": [],
+                    "final_front": final_front.tolist() if final_front.size > 0 else [],
+                    "reference_front": (
+                        None
+                        if pareto_front is None
+                        else np.asarray(pareto_front, dtype=float).tolist()
+                    ),
+                    "final_population": final_pop_data,
+                    "block_profile": None,
+                    "profile_cpu_time_s": None,
+                    "profile_gpu_time_s": None,
+                    "profile_speedup_gpu_vs_cpu": None,
+                }
+                completed_dt = datetime.now().astimezone()
+                run_payload["timestamp_iso"] = completed_dt.isoformat()
+                run_payload["timestamp_en_us"] = format_timestamp_en_us(completed_dt)
+                run_payload["timestamp_epoch"] = float(completed_dt.timestamp())
 
-                    metric_values: dict[str, float] = {}
-                    for metric_name, metric_fn in active_metrics.items():
-                        try:
-                            metric_values[metric_name] = float(metric_fn(final_front))
-                        except Exception:
-                            metric_values[metric_name] = float("nan")
-
-                    trial_backend_code = str(raw.get("backend_code", "cpu"))
-                    trial_backend_label = str(raw.get("backend_label", cpu_backend_label))
-
-                    run_payload: dict[str, Any] = {
-                        "problem": (problem_label_override or problem_spec.label),
-                        "problem_id": problem_instance_id,
-                        "base_problem_id": problem_spec.id,
-                        "problem_name": problem_spec.name,
-                        "algorithm": algo_spec.label,
-                        "algorithm_id": algo_spec.id,
-                        "run_index": run_idx,
-                        "seed": seed,
-                        "n_obj": int(effective_n_obj),
-                        "n_var": int(effective_n_var),
-                        "backend": trial_backend_label,
-                        "backend_code": trial_backend_code,
-                        "time_s": _float_or_nan(raw.get("time_s")),
-                        "evaluations": int(raw.get("evaluations", -1)),
-                        "metrics": metric_values,
-                        "history": {},
-                        "generations": [],
-                        "final_front": final_front.tolist() if final_front.size > 0 else [],
-                        "reference_front": (
-                            None
-                            if pareto_front is None
-                            else np.asarray(pareto_front, dtype=float).tolist()
-                        ),
-                        "final_population": final_pop_data,
-                        "block_profile": None,
-                        "profile_cpu_time_s": None,
-                        "profile_gpu_time_s": None,
-                        "profile_speedup_gpu_vs_cpu": None,
-                    }
-                    completed_dt = datetime.now().astimezone()
-                    run_payload["timestamp_iso"] = completed_dt.isoformat()
-                    run_payload["timestamp_en_us"] = format_timestamp_en_us(completed_dt)
-                    run_payload["timestamp_epoch"] = float(completed_dt.timestamp())
-
-                    if not self._cancelled:
-                        results[algo_spec.label].append(run_payload)
-                        self.run_ready.emit(run_payload)
-                        done_runs_ref[0] += 1
-                        progress = int(100 * done_runs_ref[0] / max(1, total_runs))
-                        emit_progress(progress, f"{algo_spec.label} trial {run_idx}/{n_runs} finished")
+                if not self._cancelled:
+                    results[algo_spec.label].append(run_payload)
+                    self.run_ready.emit(run_payload)
+                    done_runs_ref[0] += 1
+                    progress = int(100 * done_runs_ref[0] / max(1, total_runs))
+                    emit_progress(progress, f"{algo_spec.label} trial {run_idx}/{n_runs} finished")
 
         else:
             # ===== ThreadPoolExecutor path (safe fallback) =====
@@ -5826,20 +5445,17 @@ class ExperimentBridge(QObject):
 
 
 class EmoPyLabMainWindow(QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self, catalog: Catalog | None = None, on_progress: ProgressFn | None = None) -> None:
+        """``catalog`` is a catalog already loaded by the caller; without it the window loads its own.
+        ``on_progress`` is told about each part of the interface as it is built."""
         super().__init__()
+        self._report_build_progress: ProgressFn = on_progress or (lambda _fraction, _item: None)
         self.setWindowTitle("EmoPyLab by METISBr")
         self.setMinimumSize(1200, 780)
         self.setWindowState(Qt.WindowState.WindowMaximized)
         self.base_dir = Path(__file__).resolve().parent
         self.plugin_dirs = ensure_plugin_directories(self.base_dir)
-        (
-            self.algorithm_specs,
-            self.problem_specs,
-            self.metric_specs,
-            self.discovery_warnings,
-        ) = discover_all_specs(self.base_dir)
-        self.operator_specs = discover_operator_specs(self.discovery_warnings, self.base_dir)
+        self._adopt_catalog(catalog if catalog is not None else discover_catalog(self.base_dir))
 
         # Test Module state (1 algorithm, 1 problem, 1 run)
         self.test_worker_thread: QThread | None = None
@@ -5934,18 +5550,62 @@ class EmoPyLabMainWindow(QMainWindow):
             self._append_log(f"Registry warning: {message}")
 
         # Auto-load last experiment config (Phase 4)
+        self._report_build_progress(0.85, "Last experiment configuration")
         self._load_experiment_config_auto()
-        # Auto-load persisted analysis history when available.
-        self._auto_load_results_history_if_available()
+        # The stored history can be large: it is read in the background once the event loop runs.
+        self._history_reader: BackgroundCall | None = None
+        self._results_writer = BackgroundJsonWriter(self)
+        self._results_writer.finished.connect(self._on_exp_results_saved)
+        QTimer.singleShot(0, self, self._auto_load_results_history_if_available)
+
+    def _adopt_catalog(self, catalog: Catalog) -> None:
+        self.algorithm_specs = catalog.algorithms
+        self.problem_specs = catalog.problems
+        self.metric_specs = catalog.metrics
+        self.operator_specs = catalog.operators
+        self.discovery_warnings = catalog.warnings
 
     def _restore_maximized_window_mode(self) -> None:
-        """Keep the main window maximized after module completion UI updates."""
-        if not self.isVisible():
-            return
-        if self.isFullScreen() or self.isMinimized():
-            return
-        self.showMaximized()
-        QTimer.singleShot(0, self.showMaximized)
+        """Keep a maximized window maximized after module completion UI updates.
+
+        A window the user has resized, minimized or put in full screen is left alone.
+        """
+        if self.isVisible() and self.isMaximized():
+            QTimer.singleShot(0, self, self._remaximize)
+
+    @Slot()
+    def _remaximize(self) -> None:
+        if self.isVisible() and not (self.isFullScreen() or self.isMinimized()):
+            self.showMaximized()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """Stop a running execution, after asking, and let a results file being written reach the disk."""
+        running = [
+            (worker, thread)
+            for worker, thread in (
+                (self.test_worker, self.test_worker_thread),
+                (self.exp_worker, self.exp_worker_thread),
+            )
+            if worker is not None and thread is not None and thread.isRunning()
+        ]
+        if running:
+            answer = QMessageBox.question(
+                self,
+                "Close EmoPyLab",
+                "An execution is still running. Stop it and close?\nRuns that have not finished are lost.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+        for worker, thread in running:
+            worker.abort()
+            thread.quit()
+        for _worker, thread in running:
+            thread.wait(10_000)
+        self._results_writer.wait()
+        super().closeEvent(event)
 
     def _rebuild_trait_maps(self) -> None:
         self.algorithm_traits = {}
@@ -6164,18 +5824,23 @@ class EmoPyLabMainWindow(QMainWindow):
 
     def _operator_probe_config(self, *, for_experiment: bool) -> dict[str, Any]:
         if for_experiment:
-            n_obj = int(getattr(self, "exp_n_obj_spin", None).value()) if hasattr(self, "exp_n_obj_spin") else 2
-            n_var = int(getattr(self, "exp_n_var_spin", None).value()) if hasattr(self, "exp_n_var_spin") else 30
+            exp_n_obj_spin = getattr(self, "exp_n_obj_spin", None)
+            n_obj = int(exp_n_obj_spin.value()) if exp_n_obj_spin is not None else 2
+            exp_n_var_spin = getattr(self, "exp_n_var_spin", None)
+            n_var = int(exp_n_var_spin.value()) if exp_n_var_spin is not None else 30
             pop_size = (
-                int(getattr(self, "exp_pop_size_spin", None).value())
-                if hasattr(self, "exp_pop_size_spin")
+                int(exp_pop_size_spin.value())
+                if (exp_pop_size_spin := getattr(self, "exp_pop_size_spin", None)) is not None
                 else DEFAULT_EXPERIMENT_POP_SIZE
             )
             token = self._exp_backend_token_for("operators")
         else:
-            n_obj = int(getattr(self, "n_obj_spin", None).value()) if hasattr(self, "n_obj_spin") else 2
-            n_var = int(getattr(self, "n_var_spin", None).value()) if hasattr(self, "n_var_spin") else 30
-            pop_size = int(getattr(self, "pop_size_spin", None).value()) if hasattr(self, "pop_size_spin") else 100
+            n_obj_spin = getattr(self, "n_obj_spin", None)
+            n_obj = int(n_obj_spin.value()) if n_obj_spin is not None else 2
+            n_var_spin = getattr(self, "n_var_spin", None)
+            n_var = int(n_var_spin.value()) if n_var_spin is not None else 30
+            pop_size_spin = getattr(self, "pop_size_spin", None)
+            pop_size = int(pop_size_spin.value()) if pop_size_spin is not None else 100
             token = self._test_backend_token_for("operators")
 
         return {
@@ -6511,15 +6176,15 @@ class EmoPyLabMainWindow(QMainWindow):
         file_menu.addAction(act_quit)
 
         view_menu = self.menuBar().addMenu("View")
-        act_light_mode = QAction(app_icon("light_mode"), "Light Theme (Default / Paper Prints)", self)
+        act_light_mode = QAction(app_icon("light_mode"), "Light Theme (Default)", self)
         act_light_mode.setCheckable(True)
         act_light_mode.setChecked(StylesAppStyles.current_theme == "light")
-        act_light_mode.triggered.connect(lambda: self._set_workspace_theme("light"))
+        act_light_mode.triggered.connect(lambda: self._choose_theme("light"))
 
         act_dark_mode = QAction(app_icon("dark_mode"), "Dark Theme", self)
         act_dark_mode.setCheckable(True)
         act_dark_mode.setChecked(StylesAppStyles.current_theme == "dark")
-        act_dark_mode.triggered.connect(lambda: self._set_workspace_theme("dark"))
+        act_dark_mode.triggered.connect(lambda: self._choose_theme("dark"))
 
         self._act_light_theme = act_light_mode
         self._act_dark_theme = act_dark_mode
@@ -6546,13 +6211,19 @@ class EmoPyLabMainWindow(QMainWindow):
         help_menu.addAction(act_about)
 
     @Slot()
+    def _choose_theme(self, mode: str) -> None:
+        """Theme picked in the menu: applied now and remembered for the next start."""
+        self._set_workspace_theme(mode)
+        _settings().setValue("theme", mode)
+
     def _set_workspace_theme(self, mode: str) -> None:
-        """Switch application theme between Dark (default) and Light dynamically."""
+        """Switch application theme between Light (default) and Dark dynamically."""
         target_mode = "dark" if mode.lower() == "dark" else "light"
+        previous_mode = StylesAppStyles.current_theme
         StylesAppStyles.set_theme_mode(target_mode)
-        app = QApplication.instance()
+        app = cast(QApplication | None, QApplication.instance())
         if app is not None:
-            theme_xml = "dark_amber.xml" if target_mode == "dark" else "light_amber.xml"
+            theme_xml = "dark_teal.xml" if target_mode == "dark" else "light_teal.xml"
             apply_stylesheet(
                 app,
                 theme=theme_xml,
@@ -6560,12 +6231,14 @@ class EmoPyLabMainWindow(QMainWindow):
                 extra=StylesAppStyles.get_qt_material_theme(),
             )
             app.setStyleSheet(StylesAppStyles.get_stylesheet())
+        self._recolor_widgets(previous_mode, target_mode)
         if hasattr(self, "_act_dark_theme"):
             self._act_dark_theme.setChecked(target_mode == "dark")
         if hasattr(self, "_act_light_theme"):
             self._act_light_theme.setChecked(target_mode == "light")
-        if hasattr(self, "primary_workflow_tab_bar"):
-            self.primary_workflow_tab_bar.update()
+        primary_workflow_tab_bar = getattr(self, "primary_workflow_tab_bar", None)
+        if primary_workflow_tab_bar is not None:
+            primary_workflow_tab_bar.update()
         if hasattr(self, "results_view_tabs"):
             self.results_view_tabs.setStyleSheet(f"""
                 QTabWidget#resultsViewTabs::pane {{
@@ -6597,7 +6270,39 @@ class EmoPyLabMainWindow(QMainWindow):
                     color: {AppStyles.PRIMARY_LIGHT};
                 }}
             """)
+        # Tables and charts paint their own colors.
+        self._refresh_results_table()
+        self._refresh_exp_run_progress_table_display()
+        self._refresh_test_result_chart()
+        self._refresh_convergence_chart()
+        self._refresh_pareto_chart()
         self._append_log(f"Workspace theme changed to {target_mode.upper()} mode.")
+
+    def _recolor_widgets(self, previous: str, target: str) -> None:
+        """Translate the styles and icons that widgets received when they were built."""
+        for widget in self.findChildren(QWidget):
+            css = widget.styleSheet()
+            if css:
+                recolored = retint(css, previous, target)
+                if recolored != css:
+                    widget.setStyleSheet(recolored)
+            if isinstance(widget, QLabel) and "style=" in widget.text():
+                widget.setText(
+                    re.sub(
+                        r'style="([^"]*)"',
+                        lambda style: f'style="{retint(style[1], previous, target)}"',
+                        widget.text(),
+                    )
+                )
+        for holder in [*self.findChildren(QAbstractButton), *self.findChildren(QAction)]:
+            issued = _ISSUED_ICONS.get(holder.icon().cacheKey())
+            if issued is not None:
+                holder.setIcon(app_icon(issued[0], on_primary=issued[1]))
+        for bar in self.findChildren(QTabBar):
+            for index in range(bar.count()):
+                issued = _ISSUED_ICONS.get(bar.tabIcon(index).cacheKey())
+                if issued is not None:
+                    bar.setTabIcon(index, app_icon(issued[0]))
 
     def _show_getting_started_dialog(self) -> None:
         """Concise workflow orientation for first-time users (Help menu)."""
@@ -6672,10 +6377,15 @@ class EmoPyLabMainWindow(QMainWindow):
 
         root.addWidget(self.tabs, 1)
 
+        self._report_build_progress(0.0, "Quick Test")
         self.config_tab = self._build_config_tab()
+        self._report_build_progress(0.4, "Experiment")
         self.experiment_tab = self._build_experiment_tab()
+        self._report_build_progress(0.55, "Results")
         self.results_tab = self._build_results_tab()
+        self._report_build_progress(0.65, "AI Agent")
         self.llm_tab = self._build_llm_tab()
+        self._report_build_progress(0.7, "Extensibility")
         self.extensibility_tab = self._build_extensibility_tab()
 
         self.tabs.addTab(self.config_tab, _navigation_icon("science"), "Quick Test")
@@ -6717,18 +6427,18 @@ class EmoPyLabMainWindow(QMainWindow):
         status_bar = self.statusBar()
         status_bar.setVisible(True)
         status_bar.setMinimumHeight(32)
-        status_bar.setStyleSheet("""
-            QStatusBar {
-                background-color: #0F172A;
-                color: #94A3B8;
-                border-top: 1px solid #334155;
+        status_bar.setStyleSheet(f"""
+            QStatusBar {{
+                background-color: {AppStyles.PANEL};
+                color: {AppStyles.TEXT_MUTED};
+                border-top: 1px solid {AppStyles.BORDER};
                 font-size: 11px;
                 padding: 2px 8px;
-            }
-            QStatusBar::item { border: None; }
-            QLabel { color: #94A3B8; font-size: 11px; }
-            QLabel a { color: #38BDF8; text-decoration: none; font-weight: 600; }
-            QLabel a:hover { color: #7DD3FC; text-decoration: underline; }
+            }}
+            QStatusBar::item {{ border: None; }}
+            QLabel {{ color: {AppStyles.TEXT_MUTED}; font-size: 11px; }}
+            QLabel a {{ color: {AppStyles.INFO}; text-decoration: none; font-weight: 600; }}
+            QLabel a:hover {{ color: {AppStyles.PRIMARY_LIGHT}; text-decoration: underline; }}
         """)
 
         # Hardware accelerator info badge
@@ -6742,32 +6452,32 @@ class EmoPyLabMainWindow(QMainWindow):
         if dev_info.get("is_gpu"):
             if "apple" in platform_str.lower() or backend_str == "MLX" or gpu_vendor == "Apple":
                 hw_badge_text = "⚡ NPU/GPU: Apple Silicon Neural Engine (MLX Active)"
-                hw_color = "#10B981"  # Emerald
+                hw_color = AppStyles.PRIMARY
             elif gpu_vendor == "NVIDIA" or "cuda" in platform_str.lower():
                 name_tag = gpu_name or f"NVIDIA CUDA ({platform_str})"
                 hw_badge_text = f"⚡ GPU: {name_tag} (JAX Tensor Core)"
-                hw_color = "#10B981"  # Emerald
+                hw_color = AppStyles.PRIMARY
             elif gpu_vendor == "AMD" or "rocm" in platform_str.lower():
                 name_tag = gpu_name or f"AMD ROCm ({platform_str})"
                 hw_badge_text = f"⚡ GPU: {name_tag} (JAX Accelerated)"
-                hw_color = "#10B981"  # Emerald
+                hw_color = AppStyles.PRIMARY
             else:
                 hw_badge_text = f"⚡ GPU: {backend_str} ({platform_str} Accelerated)"
-                hw_color = "#10B981"  # Emerald
+                hw_color = AppStyles.PRIMARY
         else:
             cpu_count = dev_info.get("device_count", os.cpu_count() or 1)
             hw_badge_text = f"⚙️ CPU SIMD: NumPy Fallback ({cpu_count} Threads / Vectorized)"
-            hw_color = "#38BDF8"  # Cyan/Blue
+            hw_color = AppStyles.PRIMARY
         hw_label = QLabel(f'<span style="color: {hw_color}; font-weight: 600;">{hw_badge_text}</span>')
         hw_label.setStyleSheet("padding-left: 6px; padding-right: 12px;")
         status_bar.addWidget(hw_label)
 
         # Version & Research Group Attribution
-        ver_label = QLabel('<span style="color: #64748B;">EmoPyLab v1.0.9 • </span>')
+        ver_label = QLabel(f'<span style="color: {AppStyles.TEXT_MUTED};">EmoPyLab v{__version__} • </span>')
         status_bar.addPermanentWidget(ver_label)
 
         metis_link = QLabel(
-            '<a href="https://metisbr.com">'
+            f'<a href="https://metisbr.com" style="color: {AppStyles.INFO};">'
             "METISBr Research Group (UFOP) &mdash; metisbr.com</a>"
         )
         metis_link.setOpenExternalLinks(True)
@@ -6792,11 +6502,18 @@ class EmoPyLabMainWindow(QMainWindow):
         layout.setSpacing(8)
         main_row = QHBoxLayout()
         main_row.setSpacing(8)
-        left_col = QVBoxLayout()
+        left_panel = QWidget()
+        left_col = QVBoxLayout(left_panel)
+        left_col.setContentsMargins(0, 0, 8, 0)
         left_col.setSpacing(8)
+        left_scroll = QScrollArea()
+        left_scroll.setWidgetResizable(True)
+        left_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        left_scroll.setWidget(left_panel)
         right_col = QVBoxLayout()
         right_col.setSpacing(8)
-        main_row.addLayout(left_col, 3)
+        main_row.addWidget(left_scroll, 3)
         main_row.addLayout(right_col, 2)
         layout.addLayout(main_row, 1)
 
@@ -6817,7 +6534,7 @@ class EmoPyLabMainWindow(QMainWindow):
         self.llm_artifact_type_combo.currentIndexChanged.connect(self._on_llm_artifact_type_changed)
         form.addRow("Artifact type:", self.llm_artifact_type_combo)
 
-        # LLM generation routes directly through local SmolLM2 (models/SmolLM2-360M-Instruct-Q4_K_M.gguf).
+        # LLM generation routes through the local model discovered in models/ at run time.
         self.llm_provider_combo = None
         self.llm_api_key_edit = None
 
@@ -7215,7 +6932,7 @@ class EmoPyLabMainWindow(QMainWindow):
             })
 
     def _llm_provider_token(self) -> str:
-        return CoreLLMFormulationService.DEFAULT_PROVIDER
+        return "local"
 
     def _llm_artifact_token(self) -> str:
         token = self.llm_artifact_type_combo.currentData()
@@ -7234,11 +6951,8 @@ class EmoPyLabMainWindow(QMainWindow):
             return "generated_metric"
         return "GeneratedProblem"
 
-    def _llm_provider_token(self) -> str:
-        return CoreLLMFormulationService.DEFAULT_PROVIDER
-
     def _llm_model_name(self) -> str:
-        return CoreLLMFormulationService.DEFAULT_LOCAL_MODEL
+        return CoreLLMFormulationService.local_model_label()
     @staticmethod
     def _llm_problem_scope_token_from_n_obj(n_obj: int) -> str:
         try:
@@ -7279,7 +6993,7 @@ class EmoPyLabMainWindow(QMainWindow):
         if getattr(self, "llm_metric_mode_summary_label", None) is None:
             return
         self.llm_metric_mode_summary_label.setText(
-            "Metric generation runs on the local SmolLM2 model, then validates CPU/JAX runtime parity."
+            "Metric generation runs on the local model discovered in models/, then validates CPU/JAX runtime parity."
         )
 
     def _sync_llm_problem_scope_tab_from_n_obj(self) -> None:
@@ -7321,7 +7035,7 @@ class EmoPyLabMainWindow(QMainWindow):
         if token == "metric":
             return (
                 "Generate a local metric plugin and the matching _JAX variant (create_metric(context)) via local model "
-                f"({CoreLLMFormulationService.DEFAULT_LOCAL_MODEL}). The workflow validates both modules before saving to metrics/. "
+                f"({self._llm_model_name()}). The workflow validates both modules before saving to metrics/. "
                 "Use precise names when possible (HV/IGD/GD/DeltaP), and describe semantics and inputs explicitly. "
                 "Scope: one plugin per request."
             )
@@ -7332,7 +7046,7 @@ class EmoPyLabMainWindow(QMainWindow):
             )
         return (
             "Generate one EmoPyLab Problem plugin (CPU + _JAX) from natural language via local model "
-            f"({CoreLLMFormulationService.DEFAULT_LOCAL_MODEL}), with code aligned to EmoPyLab conventions. "
+            f"({self._llm_model_name()}), with code aligned to EmoPyLab conventions. "
             "Use objective scope to set the n_obj preset. The internal prompt reinforces vectorized `Problem` code, "
             "`out['F']`, constraints in `out['G']`/`out['H']`, CPU/JAX parity, and no `if __name__ == '__main__':` block. "
             "Scope: one Problem plugin per request."
@@ -8880,14 +8594,14 @@ class EmoPyLabMainWindow(QMainWindow):
                 n_var=n_var,
                 n_obj=n_obj,
                 provider=provider,
-                api_key=api_key,
+                api_key=api_key or "",
                 spec_first=spec_first,
                 metric_generation_mode=metric_generation_mode,
                 partial_emit=partial_emit,
             ),
             result_slot=self._on_llm_generate_task_result,
             error_slot=self._on_llm_generate_task_error,
-            busy_status=f"Processing request with local model ({CoreLLMFormulationService.DEFAULT_LOCAL_MODEL})...",
+            busy_status=f"Processing request with local model ({self._llm_model_name()})...",
             partial_slot=self._on_llm_generate_partial_update,
         )
 
@@ -8992,7 +8706,7 @@ class EmoPyLabMainWindow(QMainWindow):
         self._llm_push_history_bundle(bundle)
         model_used = str(bundle.get("model", "")).strip()
         if ok:
-            status = f"Generated and validated via local model ({CoreLLMFormulationService.DEFAULT_LOCAL_MODEL})."
+            status = f"Generated and validated via local model ({model_used or CoreLLMFormulationService.local_model_label()})."
             self.llm_status_label.setText(status)
             self.llm_status_label.setStyleSheet(f"color: {AppStyles.SUCCESS};")
             return
@@ -9326,13 +9040,13 @@ class EmoPyLabMainWindow(QMainWindow):
         left_layout.addWidget(selection_box, 1)
 
         # Wrap left panel in scroll area for small screens
-        left_panel.setMinimumWidth(320)
+        left_panel.setMinimumWidth(236)
         left_scroll = QScrollArea()
         left_scroll.setWidgetResizable(True)
         left_scroll.setWidget(left_panel)
         left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         left_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        left_scroll.setMinimumWidth(320)
+        left_scroll.setMinimumWidth(240)
         left_scroll.setMaximumWidth(420)
         split.addWidget(left_scroll)
 
@@ -9373,7 +9087,7 @@ class EmoPyLabMainWindow(QMainWindow):
 
         self.n_var_spin = QSpinBox()
         self.n_var_spin.setRange(1, 5000)
-        basic_form.addRow("Decision Variables (D):", self.n_var_spin)
+        basic_form.addRow("Variables (D):", self.n_var_spin)
 
         self.max_fe_spin = QSpinBox()
         self.max_fe_spin.setRange(100, 100_000_000)
@@ -9648,13 +9362,14 @@ class EmoPyLabMainWindow(QMainWindow):
         param_layout.addWidget(self.quick_start_summary_label)
 
         # Wrap parameter panel in scroll area for small screens
-        param_panel.setMinimumWidth(300)
+        param_panel.setMinimumWidth(286)
         param_scroll = QScrollArea()
         param_scroll.setWidgetResizable(True)
         param_scroll.setWidget(param_panel)
         param_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         param_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        param_scroll.setFixedWidth(320)
+        param_scroll.setMinimumWidth(300)
+        param_scroll.setMaximumWidth(340)
         split.addWidget(param_scroll)
 
         result_panel = QWidget()
@@ -9665,24 +9380,24 @@ class EmoPyLabMainWindow(QMainWindow):
         result_box_layout = QVBoxLayout(result_box)
         result_box_layout.setSpacing(8)
 
-        result_row = QHBoxLayout()
+        result_row = QGridLayout()
         self.test_mode_combo = QComboBox()
         self.test_mode_combo.addItem("Population (Objectives)", "population")
         self.test_mode_combo.addItem("Convergence (Metric)", "convergence")
         self.test_mode_combo.currentIndexChanged.connect(self._refresh_test_result_chart)
-        result_row.addWidget(self.test_mode_combo)
+        result_row.addWidget(self.test_mode_combo, 0, 0)
 
         self.test_metric_combo = QComboBox()
         self.test_metric_combo.currentTextChanged.connect(self._refresh_test_result_chart)
-        result_row.addWidget(self.test_metric_combo)
+        result_row.addWidget(self.test_metric_combo, 0, 1)
 
         self.test_problem_combo = QComboBox()
         self.test_problem_combo.currentIndexChanged.connect(self._on_test_problem_changed)
-        result_row.addWidget(self.test_problem_combo)
+        result_row.addWidget(self.test_problem_combo, 1, 0)
 
         self.test_algo_combo = QComboBox()
         self.test_algo_combo.currentTextChanged.connect(self._on_test_algo_changed)
-        result_row.addWidget(self.test_algo_combo)
+        result_row.addWidget(self.test_algo_combo, 1, 1)
 
         self.test_run_spin = QSpinBox()
         self.test_run_spin.setRange(1, 1)
@@ -9692,8 +9407,10 @@ class EmoPyLabMainWindow(QMainWindow):
         self.test_anchor_origin = QCheckBox("Anchor to Origin")
         self.test_anchor_origin.setChecked(True)
         self.test_anchor_origin.toggled.connect(self._refresh_test_result_chart)
-        result_row.addWidget(self.test_anchor_origin)
+        result_row.addWidget(self.test_anchor_origin, 2, 0, 1, 2)
 
+        result_row.setColumnStretch(0, 1)
+        result_row.setColumnStretch(1, 1)
         result_box_layout.addLayout(result_row)
 
         self.test_chart_view = PlotlyWidget()
@@ -9714,7 +9431,7 @@ class EmoPyLabMainWindow(QMainWindow):
         self.btn_start = QPushButton("Run Test")
         self.btn_start.setAccessibleName("Run Test")
         self.btn_start.setAccessibleDescription("Run one test with the selected algorithm, problem, and parameters.")
-        self.btn_start.setIcon(app_icon("play_arrow")) # Skill: Icon e.g. play_arrow
+        self.btn_start.setIcon(app_icon("play_arrow", on_primary=True)) # Skill: Icon e.g. play_arrow
         self.btn_start.setStyleSheet(AppStyles.primary_button_style())
         self.btn_start.clicked.connect(self._start_test)
         row_actions.addWidget(self.btn_start)
@@ -9775,6 +9492,7 @@ class EmoPyLabMainWindow(QMainWindow):
         log_box = QGroupBox("Technical Log")
         log_layout = QVBoxLayout(log_box)
         self.log_box = QPlainTextEdit()
+        self.log_box.setMaximumBlockCount(2000)
         self.log_box.setReadOnly(True)
         self.log_box.setPlaceholderText("Execution logs will appear here.")
         self.log_box.setStyleSheet(AppStyles.log_view_style())
@@ -9787,8 +9505,10 @@ class EmoPyLabMainWindow(QMainWindow):
         side_scroll.setWidget(side_panel)
         side_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         side_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        side_scroll.setMinimumWidth(180)
         split.addWidget(side_scroll)
-        split.setSizes([340, 300, 760, 300])
+        split.setSizes([300, 310, 760, 280])
+        split.setStretchFactor(2, 1)
 
         self._set_empty_test_result_chart()
         self._populate_problem_combo()
@@ -10019,7 +9739,7 @@ class EmoPyLabMainWindow(QMainWindow):
         self.exp_problem_n_var_spin = QSpinBox()
         self.exp_problem_n_var_spin.setRange(1, 10_000)
         self.exp_problem_n_var_spin.valueChanged.connect(self._on_exp_problem_override_value_changed)
-        prob_cfg_form.addRow("Decision Variables (D):", self.exp_problem_n_var_spin)
+        prob_cfg_form.addRow("Variables (D):", self.exp_problem_n_var_spin)
 
         self.exp_problem_max_fe_spin = QSpinBox()
         self.exp_problem_max_fe_spin.setRange(100, 100_000_000)
@@ -10235,7 +9955,7 @@ class EmoPyLabMainWindow(QMainWindow):
         self.exp_btn_start = QPushButton("Run Experiment")
         self.exp_btn_start.setAccessibleName("Run Experiment")
         self.exp_btn_start.setAccessibleDescription("Run the configured batch experiment.")
-        self.exp_btn_start.setIcon(app_icon("play_arrow"))
+        self.exp_btn_start.setIcon(app_icon("play_arrow", on_primary=True))
         self.exp_btn_start.setStyleSheet(AppStyles.primary_button_style())
         self.exp_btn_start.clicked.connect(self._start_experiment)
         btn_row.addWidget(self.exp_btn_start)
@@ -11636,14 +11356,14 @@ class EmoPyLabMainWindow(QMainWindow):
     @staticmethod
     def _json_write_with_numpy(path: Path, data: Any) -> None:
         class _NumpyEncoder(json.JSONEncoder):
-            def default(self, obj: Any) -> Any:
-                if isinstance(obj, np.integer):
-                    return int(obj)
-                if isinstance(obj, np.floating):
-                    return float(obj)
-                if isinstance(obj, np.ndarray):
-                    return obj.tolist()
-                return super().default(obj)
+            def default(self, o: Any) -> Any:
+                if isinstance(o, np.integer):
+                    return int(o)
+                if isinstance(o, np.floating):
+                    return float(o)
+                if isinstance(o, np.ndarray):
+                    return o.tolist()
+                return super().default(o)
 
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(
@@ -11651,21 +11371,33 @@ class EmoPyLabMainWindow(QMainWindow):
             encoding="utf-8",
         )
 
-    def _save_exp_results_payload_to_path(self, payload: dict[str, Any], path: Path) -> tuple[bool, str]:
-        try:
-            now_dt = datetime.now().astimezone()
-            wrapper = {
+    def _save_exp_results(self, payload: dict[str, Any], path: Path) -> None:
+        """Write the raw results in the background; :meth:`_on_exp_results_saved` reports the outcome."""
+        now_dt = datetime.now().astimezone()
+        self._results_writer.save(
+            path,
+            {
                 "kind": "emopylab_experiment_results",
                 "schema_version": 1,
                 "saved_at_iso": now_dt.isoformat(),
                 "saved_at_en_us": format_timestamp_en_us(now_dt),
                 "payload": payload,
-            }
-            self._json_write_with_numpy(path, wrapper)
-            self.exp_results_storage_last_saved_path = path
-            return True, f"Raw results saved: {path}"
-        except Exception as exc:  # noqa: BLE001
-            return False, f"Warning: could not save raw experiment results - {exc}"
+            },
+        )
+
+    @Slot(bool, str, str)
+    def _on_exp_results_saved(self, ok: bool, path: str, error: str) -> None:
+        if ok:
+            self.exp_results_storage_last_saved_path = Path(path)
+            self._exp_append_log(f"Raw results saved: {path}")
+            self._refresh_exp_results_storage_info("Raw results file updated and ready for metric reuse.")
+            self.exp_status_label.setToolTip(path)
+            return
+        message = f"Warning: could not save raw experiment results - {error}"
+        self._exp_append_log(message)
+        self._refresh_exp_results_storage_info(message)
+        self.exp_status_label.setText(self._sanitize_exp_status_message(message[:160]))
+        self.exp_status_label.setStyleSheet(f"color: {AppStyles.WARNING};")
 
     def _decode_exp_results_payload_file(self, path: Path) -> dict[str, Any]:
         with open(path, "r", encoding="utf-8") as handle:
@@ -12101,11 +11833,8 @@ class EmoPyLabMainWindow(QMainWindow):
                 d_val = 0
             table.setItem(row, 1, self._make_table_item(str(m_val)))
             table.setItem(row, 2, self._make_table_item(str(d_val)))
-            base_label = (
-                self.problem_specs.get(base_problem_id).label
-                if base_problem_id in self.problem_specs
-                else (label or base_problem_id)
-            )
+            base_spec = self.problem_specs.get(base_problem_id)
+            base_label = base_spec.label if base_spec is not None else (label or base_problem_id)
             self.exp_run_progress_row_meta.append(
                 {
                     "row": row,
@@ -12263,25 +11992,6 @@ class EmoPyLabMainWindow(QMainWindow):
         except Exception:  # noqa: BLE001
             pass
 
-    @staticmethod
-    def _latex_escape(text: str) -> str:
-        value = str(text)
-        replacements = {
-            "\\": r"\textbackslash{}",
-            "&": r"\&",
-            "%": r"\%",
-            "$": r"\$",
-            "#": r"\#",
-            "_": r"\_",
-            "{": r"\{",
-            "}": r"\}",
-            "~": r"\textasciitilde{}",
-            "^": r"\textasciicircum{}",
-        }
-        for old, new in replacements.items():
-            value = value.replace(old, new)
-        return value
-
     def _latex_cell(self, text: str) -> str:
         raw = str(text)
         parts = [self._latex_escape(p) for p in raw.splitlines() if p is not None]
@@ -12294,8 +12004,8 @@ class EmoPyLabMainWindow(QMainWindow):
     def _exp_progress_table_export_matrix(self) -> tuple[list[str], list[list[str]], list[dict[str, Any]]]:
         headers = ["Problem", "M", "D", "Run"]
         for aid in self.exp_run_progress_algorithm_order:
-            algo_name = self.algorithm_specs.get(aid).name if aid in self.algorithm_specs else aid
-            headers.append(algo_name)
+            algo_spec = self.algorithm_specs.get(aid)
+            headers.append(algo_spec.name if algo_spec is not None else aid)
 
         # Group by base problem label, preserving table row order inside each group.
         grouped: dict[str, list[dict[str, Any]]] = {}
@@ -12857,13 +12567,8 @@ class EmoPyLabMainWindow(QMainWindow):
             self.exp_results_path_edit.text() if hasattr(self, "exp_results_path_edit") else self.exp_results_storage_path
         )
         self.exp_results_storage_path = save_path
-        ok, save_message = self._save_exp_results_payload_to_path(payload, save_path)
-        self._exp_append_log(save_message)
-        self._refresh_exp_results_storage_info(
-            ("Raw results file updated and ready for metric reuse." if ok else save_message)
-        )
-        if ok:
-            self.exp_status_label.setToolTip(str(save_path))
+        self._save_exp_results(payload, save_path)
+        self._refresh_exp_results_storage_info("Saving the raw results in the background...")
 
         # Refresh Analysis tab
         # Experiment Module no longer auto-populates nor switches to the Analysis tab.
@@ -13374,7 +13079,7 @@ class EmoPyLabMainWindow(QMainWindow):
         analysis_grid.addWidget(self.stat_alpha_spin, 1, 5)
 
         self.btn_run_stats = QPushButton("Run Statistical Validation")
-        self.btn_run_stats.setIcon(app_icon("fact_check"))
+        self.btn_run_stats.setIcon(app_icon("fact_check", on_primary=True))
         self.btn_run_stats.setStyleSheet(AppStyles.primary_button_style())
         self.btn_run_stats.setToolTip("Run the selected statistical validation over the current analysis scope.")
         self.btn_run_stats.clicked.connect(self._run_statistical_validation)
@@ -13530,7 +13235,7 @@ class EmoPyLabMainWindow(QMainWindow):
         table_layout.addWidget(self.mcdm_info_label)
         table_layout.addWidget(self.mcdm_details_box)
 
-        self.results_view_tabs.addTab(table_container, app_icon("table_chart"), "Statistical Table & MCDM")
+        self.results_view_tabs.addTab(table_container, app_icon("table_chart"), "Statistical Table && MCDM")
 
         # --- Sub-Tab 2: Full-Height Convergence Chart ---
         conv_container = QWidget()
@@ -13593,12 +13298,15 @@ class EmoPyLabMainWindow(QMainWindow):
         final_population = run_payload.get("final_population")
         if isinstance(final_population, dict):
             try:
-                back_mapped = back_map_decision(
-                    selected,
-                    final_population.get("F"),
-                    final_population.get("X"),
-                    final_population.get("G"),
-                )
+                population_f = final_population.get("F")
+                population_x = final_population.get("X")
+                if population_f is not None and population_x is not None:
+                    back_mapped = back_map_decision(
+                        selected,
+                        np.asarray(population_f, dtype=float),
+                        np.asarray(population_x, dtype=float),
+                        final_population.get("G"),
+                    )
             except Exception:  # noqa: BLE001
                 back_mapped = None
         selected_x = None if back_mapped is None else np.asarray(back_mapped["x"], dtype=float)
@@ -13758,7 +13466,7 @@ class EmoPyLabMainWindow(QMainWindow):
             result["message"] = "Selected MCDM point is empty."
             return result
 
-        n_cols = min(int(pop_f.shape[1]), int(point.size))
+        n_cols = min(int(len(pop_f[0])), int(point.size))
         if n_cols <= 0:
             result["message"] = "Objective dimensions do not match."
             return result
@@ -13925,13 +13633,7 @@ class EmoPyLabMainWindow(QMainWindow):
             QMessageBox.information(self, "Busy", "Stop current execution before reloading registries.")
             return
 
-        (
-            self.algorithm_specs,
-            self.problem_specs,
-            self.metric_specs,
-            self.discovery_warnings,
-        ) = discover_all_specs(self.base_dir)
-        self.operator_specs = discover_operator_specs(self.discovery_warnings, self.base_dir)
+        self._adopt_catalog(discover_catalog(self.base_dir))
         self._rebuild_trait_maps()
 
         self._populate_problem_combo()
@@ -15141,8 +14843,8 @@ class EmoPyLabMainWindow(QMainWindow):
     def _set_empty_test_result_chart(self) -> None:
         colors = StylesAppStyles.colors
         is_dark = (StylesAppStyles.current_theme == "dark")
-        bg_color = "#0F172A" if is_dark else colors.surface
-        text_color = "#94A3B8" if is_dark else colors.text_secondary
+        bg_color = colors.surface
+        text_color = colors.text_secondary
         self.test_chart_view.set_empty("Run a test to visualize the population or convergence", bg_color=bg_color, text_color=text_color)
 
     @Slot()
@@ -15191,10 +14893,10 @@ class EmoPyLabMainWindow(QMainWindow):
 
         colors = StylesAppStyles.colors
         is_dark = (StylesAppStyles.current_theme == "dark")
-        bg_color = "#0F172A" if is_dark else colors.surface
-        surface_color = "#1E293B" if is_dark else colors.surface_soft
-        text_color = "#F8FAFC" if is_dark else colors.text_primary
-        grid_color = "#334155" if is_dark else colors.border_light
+        bg_color = colors.surface
+        surface_color = colors.surface_soft
+        text_color = colors.text_primary
+        grid_color = colors.border_light
 
         if mode == "convergence":
             history = np.asarray(history_map.get(metric_name, []), dtype=float)
@@ -15203,8 +14905,6 @@ class EmoPyLabMainWindow(QMainWindow):
                 self._set_empty_test_result_chart()
                 self.test_result_summary.setPlainText("Selected trial has no convergence history for this metric.")
                 return
-            if x_history.size != history.size:
-                x_history = np.arange(1, history.size + 1, dtype=float)
 
             fig = make_convergence_figure(
                 algo_name=algo_name,
@@ -15215,7 +14915,7 @@ class EmoPyLabMainWindow(QMainWindow):
                 history=history,
                 bg_color=bg_color,
                 text_color=text_color,
-                line_color=colors.chart_series[0],
+                line_color=AppStyles.PRIMARY,
                 grid_color=grid_color,
             )
             self.test_chart_view.set_figure(fig)
@@ -15252,7 +14952,7 @@ class EmoPyLabMainWindow(QMainWindow):
                 bg_color=bg_color,
                 surface_color=surface_color,
                 text_color=text_color,
-                primary_color=colors.chart_series[0],
+                primary_color=AppStyles.PRIMARY,
                 pf_color=colors.chart_reference_front,
                 grid_color=grid_color,
             )
@@ -15414,10 +15114,12 @@ class EmoPyLabMainWindow(QMainWindow):
     @Slot(object)
     def _on_test_partial_result(self, payload: dict[str, Any]) -> None:
         """Handle real-time updates from the test worker."""
-        import time
+        # At most 10 updates per second, decided before the payload is processed. The last state of the run is never
+        # lost: ``_on_test_run_ready`` always shows it.
         now = time.perf_counter()
-        if not hasattr(self, "_last_test_chart_update"):
-            self._last_test_chart_update = 0.0
+        if now - getattr(self, "_last_test_chart_update", 0.0) < 0.1:
+            return
+        self._last_test_chart_update = now
 
         normalized = self._normalize_test_live_payload(payload)
         self.test_live_payload = normalized
@@ -15430,11 +15132,6 @@ class EmoPyLabMainWindow(QMainWindow):
                 self.test_metric_names.append(metric_name)
         self.metric_names = list(self.test_metric_names)
         self._sync_test_metric_combo()
-
-        # Limit UI redraw to max 10 FPS to prevent freezing the main thread
-        if now - self._last_test_chart_update < 0.1:
-            return
-        self._last_test_chart_update = now
 
         self._refresh_test_result_chart()
 
@@ -15816,8 +15513,20 @@ class EmoPyLabMainWindow(QMainWindow):
             if summary_row >= 0:
                 self._highlight_results_row(summary_row, note="Latest execution is inside this collapsed group.")
 
+        self._fit_results_columns({"Problem", "Trial", "Timestamp (en-US)", "Evaluations", *self.metric_names})
         self.results_table.resizeRowsToContents()
         self.results_table.setUpdatesEnabled(updates_enabled)
+
+    def _fit_results_columns(self, wide: set[str]) -> None:
+        """Give the named columns the width of their text; the others share what is left."""
+        header = self.results_table.horizontalHeader()
+        header.setMinimumSectionSize(64)
+        for column in range(self.results_table.columnCount()):
+            item = self.results_table.horizontalHeaderItem(column)
+            fits = item is not None and item.text() in wide
+            header.setSectionResizeMode(
+                column, QHeaderView.ResizeMode.ResizeToContents if fits else QHeaderView.ResizeMode.Stretch
+            )
 
     def _set_table_item(self, row: int, col: int, text: str) -> None:
         item = QTableWidgetItem(text)
@@ -16128,8 +15837,8 @@ class EmoPyLabMainWindow(QMainWindow):
             error_text = str(friedman_result.get("error", "")).strip()
             if error_text:
                 note_parts.append(error_text)
-            if math.isfinite(_float_or_nan(global_effect)):
-                note_parts.append(f"Kendall W={float(global_effect):.4g}")
+            if global_effect is not None and math.isfinite(global_effect):
+                note_parts.append(f"Kendall W={global_effect:.4g}")
         else:
             note_parts.append("Statistical method not selected.")
 
@@ -16177,6 +15886,7 @@ class EmoPyLabMainWindow(QMainWindow):
             else:
                 self.stats_warning_label.setText(base_warning)
 
+        self._fit_results_columns(set())
         self.results_table.resizeRowsToContents()
 
     def _selected_plot_problem_id(self) -> str | None:
@@ -16281,16 +15991,16 @@ class EmoPyLabMainWindow(QMainWindow):
     def _set_empty_convergence_chart(self, note: str | None = None) -> None:
         colors = StylesAppStyles.colors
         is_dark = (StylesAppStyles.current_theme == "dark")
-        bg_color = "#0F172A" if is_dark else colors.surface
-        text_color = "#94A3B8" if is_dark else colors.text_secondary
+        bg_color = colors.surface
+        text_color = colors.text_secondary
         msg = str(note).strip() if str(note or "").strip() else "Convergence"
         self.conv_chart_view.set_empty(msg, bg_color=bg_color, text_color=text_color)
 
     def _set_empty_pareto_chart(self) -> None:
         colors = StylesAppStyles.colors
         is_dark = (StylesAppStyles.current_theme == "dark")
-        bg_color = "#0F172A" if is_dark else colors.surface
-        text_color = "#94A3B8" if is_dark else colors.text_secondary
+        bg_color = colors.surface
+        text_color = colors.text_secondary
         self.pareto_chart_view.set_empty("Pareto front (f1 x f2)", bg_color=bg_color, text_color=text_color)
         self._refresh_mcdm_details_panel(None)
 
@@ -16306,14 +16016,15 @@ class EmoPyLabMainWindow(QMainWindow):
 
         colors = StylesAppStyles.colors
         is_dark = (StylesAppStyles.current_theme == "dark")
-        bg_color = "#0F172A" if is_dark else colors.surface
-        text_color = "#F8FAFC" if is_dark else colors.text_primary
-        grid_color = "#334155" if is_dark else colors.border_light
+        bg_color = colors.surface
+        text_color = colors.text_primary
+        grid_color = colors.border_light
         chart_palette = AppStyles.chart_palette()
 
         series_data: list[dict[str, Any]] = []
         any_selected_runs = False
         any_history_found = False
+        evaluations_known = True
 
         for algo_index, (algo_name, runs) in enumerate(self.results.items()):
             deduped_runs: list[dict[str, Any]] = []
@@ -16343,7 +16054,9 @@ class EmoPyLabMainWindow(QMainWindow):
                 if values.size == 0:
                     continue
                 if x_hist.size != values.size:
+                    # Runs stored by earlier releases do not say where each value was measured.
                     x_hist = np.arange(1, values.size + 1, dtype=float)
+                    evaluations_known = False
                 histories.append(values)
                 generations.append(x_hist)
                 any_history_found = True
@@ -16385,6 +16098,7 @@ class EmoPyLabMainWindow(QMainWindow):
             text_color=text_color,
             palette=chart_palette,
             grid_color=grid_color,
+            x_title=EVALUATIONS_AXIS_TITLE if evaluations_known else CHECKPOINT_AXIS_TITLE,
         )
         self.conv_chart_view.set_figure(fig)
 
@@ -16428,10 +16142,10 @@ class EmoPyLabMainWindow(QMainWindow):
 
             colors = StylesAppStyles.colors
             is_dark = (StylesAppStyles.current_theme == "dark")
-            bg_color = "#0F172A" if is_dark else colors.surface
-            surface_color = "#1E293B" if is_dark else colors.surface_soft
-            text_color = "#F8FAFC" if is_dark else colors.text_primary
-            grid_color = "#334155" if is_dark else colors.border_light
+            bg_color = colors.surface
+            surface_color = colors.surface_soft
+            text_color = colors.text_primary
+            grid_color = colors.border_light
 
             title = f"Pareto ({n_obj}D) - {problem_label} - {algo_name} trial {run_payload.get('run_index', '-')} | {run_timestamp}"
             fig = make_pareto_figure(
@@ -16445,7 +16159,7 @@ class EmoPyLabMainWindow(QMainWindow):
                 bg_color=bg_color,
                 surface_color=surface_color,
                 text_color=text_color,
-                primary_color=colors.chart_series[0],
+                primary_color=AppStyles.PRIMARY,
                 pf_color=colors.chart_reference_front,
                 grid_color=grid_color,
             )
@@ -16639,7 +16353,14 @@ class EmoPyLabMainWindow(QMainWindow):
             return 0
         try:
             # Compressed archive (results.jsonl.gz) plus a legacy results.json when one exists.
-            history = core_load_history(results_dir)
+            return self._merge_results_history(core_load_history(results_dir), silent=silent)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "Load History", f"Failed to load history:\n{exc}")
+            return 0
+
+    def _merge_results_history(self, history: list[dict[str, Any]], *, silent: bool) -> int:
+        """Add stored executions to the Analysis state. Returns the number of runs that were new."""
+        try:
             if not history:
                 if not silent:
                     QMessageBox.information(self, "Load History", "History file is empty.")
@@ -16711,8 +16432,22 @@ class EmoPyLabMainWindow(QMainWindow):
                 self._append_log(f"History auto-load skipped: {exc}")
             return 0
 
+    @Slot()
     def _auto_load_results_history_if_available(self) -> None:
-        loaded_runs = self._load_results_history_impl(silent=True)
+        results_dir = self.base_dir / "test_module_results"
+        if self._history_reader is not None or not core_history_exists(results_dir):
+            return
+        self._history_reader = BackgroundCall(partial(core_load_history, results_dir), parent=self)
+        self._history_reader.finished.connect(self._on_history_read)
+        self._history_reader.start()
+
+    @Slot(object, str)
+    def _on_history_read(self, history: Any, error: str) -> None:
+        self._history_reader = None
+        if error:
+            self._append_log(f"History auto-load skipped: {error}")
+            return
+        loaded_runs = self._merge_results_history(history, silent=True)
         if loaded_runs > 0:
             self._append_log(f"History auto-loaded: {loaded_runs} run(s).")
 
@@ -17285,7 +17020,7 @@ def main() -> int:
     Main function for EmoPyLab application.
 
     Follows scientific workstation guidelines:
-    - Default Dark Mode (dark_blue.xml) with full Light Mode support (View menu)
+    - Default light theme in the colors of the logo with full dark-mode support (View menu)
     - Always maximized mode (showMaximized)
     - High-contrast accessible color palette via styles.py
     - Icons using MaterialIcon
@@ -17293,59 +17028,47 @@ def main() -> int:
     """
     app = QApplication(sys.argv)
 
-    # Apply default LIGHT theme (light_amber.xml) for clean, high-contrast academic publication aesthetics
+    # Apply the default light theme for clean, high-contrast academic publication aesthetics
     StylesAppStyles.set_theme_mode('light')
     apply_stylesheet(
         app,
-        theme='light_amber.xml',
+        theme='light_teal.xml',
         invert_secondary=True,
         extra=StylesAppStyles.get_qt_material_theme(),
     )
     app.setStyleSheet(StylesAppStyles.get_stylesheet())
-    # Show senior visual splash with real-time milestone feedback and local AI initialization
+    # The catalog is loaded outside the interface thread, so the splash keeps moving and shows real progress.
     from core.llm.splash import EmoPyLabStartupSplash
     splash = EmoPyLabStartupSplash(app, preferred_port=SPLASH_DEFAULT_MLX_PORT, base_url=SPLASH_DEFAULT_BASE_URL)
     splash.show()
     splash.start_background_llm_probe()
-
-    splash.update_progress(
-        20,
-        "Initializing Tensor Runtime & Hardware Acceleration...",
-        "Detecting PyTorch CUDA/MPS, JAX, Apple MLX, and CPU SIMD",
-        step_text="Phase 1/4",
+    base_dir = Path(__file__).resolve().parent
+    catalog = splash.run_with_progress(
+        partial(discover_catalog, base_dir), start=0, end=75, title="Loading the scientific catalog"
     )
-
-    splash.update_progress(
-        45,
-        "Loading Local AI Engine (SmolLM2-360M GGUF)...",
-        "Loading local offline SmolLM2-360M (models/) without blocking GUI",
-        step_text="Phase 2/4",
+    window = EmoPyLabMainWindow(
+        catalog=catalog,
+        on_progress=lambda fraction, item: splash.update_progress(75 + 23 * fraction, "Building the workspace", item),
     )
-
-    splash.update_progress(
-        70,
-        "Registering 303 Catalog Entries & Analytical Suites...",
-        "Registering NSGA-II/III, MOEA/D, RVEA, SparseEA, AOS-APD-MaOEA & benchmarks",
-        step_text="Phase 3/4",
-    )
-    window = EmoPyLabMainWindow()
+    if _settings().value("theme", "light") == "dark":     # light is the default
+        window._set_workspace_theme("dark")
     window.configure_local_llm_session(
         enabled=True,
         base_url=SPLASH_DEFAULT_BASE_URL,
         port=SPLASH_DEFAULT_MLX_PORT,
     )
 
-    splash.update_progress(
-        100,
-        "Workspace Ready.",
-        "Scientific Workspace Initialized — Opening Workstation…",
-        step_text="Phase 4/4",
+    splash.complete(
+        f"{len(catalog.algorithms)} algorithms, {len(catalog.problems)} problems and {len(catalog.metrics)} metrics"
     )
-    splash.complete()
 
     window.setWindowState(Qt.WindowState.WindowMaximized)
     window.showMaximized()
     QTimer.singleShot(50, window.showMaximized)
+    # Load the engine while the user looks at the window, so that the first run starts at once.
+    QTimer.singleShot(
+        400, lambda: threading.Thread(target=warm_up_engine, name="emopylab-warm-up", daemon=True).start()
+    )
     return app.exec()
 
 

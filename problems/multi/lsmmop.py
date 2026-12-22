@@ -90,6 +90,11 @@ class _BaseLSMMOP(Problem):
         u = self.U[task_idx][None, :]
         return (l + (u - l) * xx) * (xx != 0.0)
 
+    def task_front(self, task: int, n_points: int = 1000) -> np.ndarray:
+        """Pareto front of ``task`` (1 or 2): the shape function of the task, whose distance term is zero."""
+        x = np.linspace(0.0, 1.0, int(n_points))[:, None]
+        return self._shape(np.hstack([x, np.zeros_like(x)]), self._TASK_VARIANTS[task - 1][1])
+
     def _shape(self, x: np.ndarray, kind: str) -> np.ndarray:
         if kind == "linear":
             return _shape_linear(x, self.n_obj)

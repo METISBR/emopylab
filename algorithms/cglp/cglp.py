@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from algorithms.community_utils.base import LoopAlgorithm, crowding, decs, nd_sort, objs
+from algorithms.community_utils.base import crowding, decs, LoopAlgorithm, merge_unique, nd_sort, objs
 from algorithms.kl_nsga_ii.kl_nsga_ii import changed
 from algorithms.rm_meda.rm_meda import _local_pca
 from core.population import Population
@@ -218,6 +218,10 @@ class CGLP(LoopAlgorithm):
         POP[bad] = ran[:N][bad]
         return POP, pop_lcm, pop_dcm
 
+    def finish(self):
+        if self.all_pop is not None:
+            self.pop = merge_unique(self.all_pop, self.pop)
+
     def step(self):
         if changed(self, self.pop):
             init, lcm, dcm = self._predict()
@@ -226,5 +230,3 @@ class CGLP(LoopAlgorithm):
             self.all_pop = Population.merge(self.all_pop, self.pop)
             self._record(self.pop)
             self.T += 1
-        if self.FE >= self.max_FE:
-            self.pop = Population.merge(self.all_pop, self.pop)
