@@ -8,7 +8,7 @@ from util.misc import crossover_mask, row_at_least_once_true
 
 @default_random_state
 def mut_exp(n_matings, n_var, prob, at_least_once=True, random_state=None):
-    assert len(prob) == n_matings
+    prob = np.broadcast_to(np.asarray(prob, dtype=float), (n_matings,))
 
     # the mask do to the crossover
     M = np.full((n_matings, n_var), False)

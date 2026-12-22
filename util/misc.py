@@ -63,9 +63,12 @@ def cdist(XA: np.ndarray, XB: np.ndarray, metric: str = "euclidean", **kwargs: A
         return np.linalg.norm(diff, axis=2)
     raise RuntimeError(f"Metric '{metric}' requires scipy.spatial.distance.cdist")
 
-def crossover_mask(n_parents: int, n_matings: int, n_var: int) -> np.ndarray:
-    """Generate boolean crossover masks for parent selection per variable."""
-    return np.random.choice([True, False], size=(n_matings, n_var))
+def crossover_mask(X: np.ndarray, M: np.ndarray) -> np.ndarray:
+    """Swap the values marked in ``M`` between the two parents ``X[0]`` and ``X[1]``."""
+    _X = np.copy(X)
+    _X[0][M] = X[1][M]
+    _X[1][M] = X[0][M]
+    return _X
 
 
 def row_at_least_once_true(M: np.ndarray, random_state: Any = None) -> np.ndarray:

@@ -173,6 +173,9 @@ def _problem_evaluation(problem: Any, *args) -> Any:
         pop.apply(lambda ind: ind.evaluated.update(out.keys()))
     return pop
 
+from core.nds.gpu_nds import constrained_ranks, rank_encode  # noqa: E402
+
+
 def nd_sort(PopObj, PopCon=None, n_sort=np.inf):
     F = np.asarray(PopObj, dtype=float)
     if F.ndim != 2:
@@ -183,12 +186,7 @@ def nd_sort(PopObj, PopCon=None, n_sort=np.inf):
         C = np.asarray(PopCon, dtype=float)
         if C.ndim == 1:
             C = C[:, None]
-        infeasible = np.any(C > 0, axis=1)
-        if np.any(infeasible):
-            penalty = np.sum(np.maximum(0.0, C[infeasible]), axis=1)[:, None]
-            fmax = np.max(F, axis=0, keepdims=True)
-            F = F.copy()
-            F[infeasible, :] = fmax + penalty
+        F = constrained_ranks(F, np.sum(np.maximum(0.0, C), axis=1))
 
     if not np.isfinite(float(n_sort)):
         stop = N
@@ -199,7 +197,7 @@ def nd_sort(PopObj, PopCon=None, n_sort=np.inf):
         from core.tensor.backend import get_backend_type, to_device
         from core.nds.gpu_nds import boolean_matrix_nds
         if get_backend_type() in ("cupy", "torch", "mlx") and N >= 40:
-            fronts = boolean_matrix_nds(to_device(F))
+            fronts = boolean_matrix_nds(to_device(rank_encode(F)))
         else:
             nds = NonDominatedSorting(method="efficient_non_dominated_sort")
             fronts = nds.do(F, n_stop_if_ranked=stop)
@@ -562,7 +560,9 @@ def _ga_label(parent1, parent2, lower, upper, proC, proM, half=False, rng=None):
         o2 = parent2.copy(); o2[k] = parent1[k]
         offspring = np.vstack([o1, o2])
     site = rng.random(offspring.shape) < (proM / max(D, 1))
-    randv = rng.integers(int(np.min(lower)), int(np.max(upper)) + 1, size=offspring.shape)
+    low = np.broadcast_to(np.asarray(lower, dtype=int), (D,))
+    high = np.broadcast_to(np.asarray(upper, dtype=int), (D,))
+    randv = rng.integers(low, high + 1, size=offspring.shape)
     offspring[site] = randv[site]
     return offspring
 
@@ -593,7 +593,7 @@ def operator_ga(problem, Parent, Parameter=None, half=False, rng=None):
     idx_perm = np.where(enc == 5)[0]
 
     if idx_real_int.size:
-        pm = proM * len(idx_real_int) / max(D, 1) if not half else proM
+        pm = proM * len(idx_real_int) / max(D, 1)
         offspring[:, idx_real_int] = _ga_real(p1[:, idx_real_int].astype(float), p2[:, idx_real_int].astype(float), lower[idx_real_int], upper[idx_real_int], proC, disC, pm, disM, half=half, rng=rng)
         # integer variables rounded after variation
         int_mask_local = enc[idx_real_int] == 2
@@ -602,10 +602,10 @@ def operator_ga(problem, Parent, Parameter=None, half=False, rng=None):
             offspring[:, cols] = np.round(offspring[:, cols])
             offspring[:, cols] = np.clip(offspring[:, cols], lower[cols], upper[cols])
     if idx_label.size:
-        pm = proM * len(idx_label) / max(D, 1) if not half else proM
+        pm = proM * len(idx_label) / max(D, 1)
         offspring[:, idx_label] = _ga_label(p1[:, idx_label], p2[:, idx_label], lower[idx_label], upper[idx_label], proC, pm, half=half, rng=rng)
     if idx_binary.size:
-        pm = proM * len(idx_binary) / max(D, 1) if not half else proM
+        pm = proM * len(idx_binary) / max(D, 1)
         offspring[:, idx_binary] = _ga_binary(p1[:, idx_binary], p2[:, idx_binary], proC, pm, half=half, rng=rng)
     if idx_perm.size:
         offspring[:, idx_perm] = _ga_permutation(p1[:, idx_perm], p2[:, idx_perm], proC, half=half, rng=rng)

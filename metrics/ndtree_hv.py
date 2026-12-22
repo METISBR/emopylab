@@ -46,7 +46,7 @@ class _Node:
 
 
 def _update_ideal(node_ideal: np.ndarray, y: np.ndarray) -> bool:
-    mask = y < node_ideal
+    mask = y > node_ideal
     if np.any(mask):
         node_ideal[mask] = y[mask]
         return True
@@ -73,7 +73,7 @@ def _split_points(pts: np.ndarray, max_children: int) -> list[np.ndarray]:
             continue
         best, best_key = 0, None
         for c, ideal in enumerate(ideals):
-            dom = bool(np.all(ideal <= pts[i]))
+            dom = bool(np.all(ideal >= pts[i]))
             key = (0 if dom else 1, float(np.linalg.norm(pts[i] - ideal)))
             if best_key is None or key < best_key:
                 best, best_key = c, key
@@ -83,7 +83,7 @@ def _split_points(pts: np.ndarray, max_children: int) -> list[np.ndarray]:
 
 
 def _build_tree(pts: np.ndarray, max_children: int, leaf_cap: int = 20) -> _Node:
-    ideal = np.min(pts, axis=0)
+    ideal = np.max(pts, axis=0)                      # upper bound of the node: the space is maximised
     if pts.shape[0] <= leaf_cap:
         return _Node(ideal, points=np.ascontiguousarray(pts))
     node = _Node(ideal.copy(), children=[])

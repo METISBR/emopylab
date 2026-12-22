@@ -111,11 +111,7 @@ class MOEAD(Algorithm):
             off_ind = infills[i]
             f_child = F_off[i]
 
-            if rng.random() < self.prob_neighbor_mating:
-                indices = self.neighbors[i]
-            else:
-                indices = np.arange(self.pop_size)
-
+            indices = self.neighbors[i]                # step 2.4 updates the neighbouring solutions only
             W_sub = self.W[indices]
             F_curr = np.asarray(self.pop[indices].get("F"), dtype=float)
 

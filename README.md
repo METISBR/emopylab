@@ -35,7 +35,7 @@ If you utilize **EmoPyLab** in your scientific research, algorithms, or benchmar
 ## Changelog & Release Notes
 
 ### [v1.0.10] — 2026-12-22
-Internal optimization adjustments. Recalculate the indicators obtained with earlier releases before comparing them.
+Internal optimization adjustments. Do not mix results of earlier releases in the same comparison.
 
 
 ### [v1.0.9] — 2026-12-11

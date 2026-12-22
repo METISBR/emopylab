@@ -17,7 +17,8 @@ ALGORITHM_FLAGS = {'PICEAg': {'binary', 'integer', 'label', 'many', 'multi', 'pe
 
 
 def _gene_goal(F, n_goal, rng):
-    return rng.uniform(F.min(axis=0), F.max(axis=0) * 1.2, size=(n_goal, F.shape[1]))
+    worst = F.max(axis=0)
+    return rng.uniform(F.min(axis=0), worst + 0.2 * np.abs(worst), size=(n_goal, F.shape[1]))
 
 
 def _update_archive(arch, N):

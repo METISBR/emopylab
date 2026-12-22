@@ -82,9 +82,13 @@ class FunctionalDiversity(CrowdingDiversity):
             # index the unique points of the array
             _F = F[is_unique]
 
+            # repeated points are the first to be removed
+            n_remove, repeated = int(kwargs.get("n_remove") or 0), n_points - len(is_unique)
+            kwargs["n_remove"] = max(0, n_remove - repeated)
+
             _d = self.function(_F, **kwargs)
 
-            d = np.zeros(n_points)
+            d = np.full(n_points, -(n_points + 1.0) if n_remove else 0.0)
             d[is_unique] = _d
 
         return d
@@ -193,12 +197,37 @@ def calc_crowding_entropy(F, **kwargs):
     return ce
 
 
-def calc_mnn_fast(F, **kwargs):
-    return _calc_mnn_fast(F, F.shape[1], **kwargs)
+def _prune(F, n_remove, measure):
+    """Remove ``n_remove`` points one at a time, recomputing the measure after each removal (Kukkonen and Deb, 2006).
+
+    A removed point keeps a negative position (the first removed has the smallest), so that keeping the largest
+    values keeps the points that survived the pruning."""
+    n_remove = int(min(max(n_remove or 0, 0), len(F)))
+    d, alive = measure(F), np.arange(len(F))
+    if n_remove == 0:
+        return d
+    span = np.ptp(F, axis=0)
+    F = (F - F.min(axis=0)) / np.where(span > 0, span, 1.0)
+    out = np.empty(len(F))
+    for k in range(n_remove):
+        worst = int(np.argmin(measure(F[alive])))
+        out[alive[worst]] = k - n_remove
+        alive = np.delete(alive, worst)
+    if len(alive):
+        out[alive] = measure(F[alive])
+    return out
 
 
-def calc_2nn_fast(F, **kwargs):
-    return _calc_mnn_fast(F, 2, **kwargs)
+def calc_pcd(F, n_remove=0, **kwargs):
+    return _prune(F, n_remove, calc_crowding_distance)
+
+
+def calc_mnn_fast(F, n_remove=0, **kwargs):
+    return _prune(F, n_remove, lambda P: _calc_mnn_fast(P, P.shape[1]))
+
+
+def calc_2nn_fast(F, n_remove=0, **kwargs):
+    return _prune(F, n_remove, lambda P: _calc_mnn_fast(P, 2))
 
 
 def _calc_mnn_fast(F, n_neighbors, **kwargs):
@@ -214,7 +243,9 @@ def _calc_mnn_fast(F, n_neighbors, **kwargs):
     D = squareform(pdist(F, metric="sqeuclidean"))
 
     # M neighbors
-    M = F.shape[1]
+    M = min(n_neighbors, len(F) - 1)
+    if M < 1:
+        return np.full(len(F), np.inf)
     _D = np.partition(D, range(1, M+1), axis=1)[:, 1:M+1]
 
     # Metric d

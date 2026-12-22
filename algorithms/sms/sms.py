@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any, Optional
 import numpy as np
 
-from algorithms.community_utils.base import LoopAlgorithm, decs, ga_half, nd_sort, objs
+from algorithms.community_utils.base import LoopAlgorithm, decs, ga_half, nd_sort, objs, reference_point
 from algorithms.hype.hype import cal_hv
 from core.population import Population
 
@@ -136,7 +136,7 @@ class SMSEMOA(LoopAlgorithm):
             for i in range(1, n - 1):
                 delta[r[i]] = (P[r[i + 1], 0] - P[r[i], 0]) * (P[r[i - 1], 1] - P[r[i], 1])
         elif n > 1:
-            delta = cal_hv(P, P.max(axis=0) * 1.1, 1, self.n_sample, self.rng)
+            delta = cal_hv(P, reference_point(P, 0.1), 1, self.n_sample, self.rng)
         worst = int(last[int(np.argmin(delta))])
         self.front = update_front(F, self.front, worst)
         return pop[np.delete(np.arange(len(pop)), worst)]

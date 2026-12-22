@@ -23,7 +23,7 @@ def cal_fitness(F, kappa):
         Fn = (F - F.min(axis=0)) / (F.max(axis=0) - F.min(axis=0))
     Fn = np.nan_to_num(Fn)
     I = np.max(Fn[:, None, :] - Fn[None, :, :], axis=2)                 # I[i, j] = max_m (f_i - f_j)
-    C = np.max(np.abs(I), axis=0)
+    C = np.full(N, np.max(np.abs(I)))                                   # one scale for the whole population
     with np.errstate(all="ignore"):
         fit = np.sum(-np.exp(-I / C[None, :] / kappa), axis=0) + 1.0
     return np.nan_to_num(fit, nan=1.0), I, C

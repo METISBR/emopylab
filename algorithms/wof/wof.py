@@ -35,7 +35,7 @@ from __future__ import annotations
 import numpy as np
 
 from algorithms.community_utils import nsga3_ref
-from algorithms.community_utils.base import LoopAlgorithm, adds, cons, crowding, decs, ga, nd_sort, neighbors_of, objs, tournament, uniform_point
+from algorithms.community_utils.base import LoopAlgorithm, adds, cons, constriction, crowding, decs, ga, nd_sort, neighbors_of, objs, tournament, uniform_point
 from algorithms.glmo.glmo import create_groups
 from core.population import Population
 
@@ -217,8 +217,7 @@ def _smpso_operator(algo, sp, particles):
     r1, r2 = np.repeat(rng.random((k, 1)), D, axis=1), np.repeat(rng.random((k, 1)), D, axis=1)
     C1, C2 = np.repeat(rng.uniform(1.5, 2.5, (k, 1)), D, axis=1), np.repeat(rng.uniform(1.5, 2.5, (k, 1)), D, axis=1)
     nv = W * Vp + C1 * r1 * (Pb - Xp) + C2 * r2 * (Gb - Xp)
-    phi = np.maximum(4, C1 + C2)
-    nv = nv * 2 / np.abs(2 - phi - np.sqrt(phi ** 2 - 4 * phi))
+    nv = nv * constriction(C1 + C2)
     delta = np.tile((sp.upper - sp.lower) / 2, (k, 1))
     nv = np.maximum(np.minimum(nv, delta), -delta)
     nx = Xp + nv
