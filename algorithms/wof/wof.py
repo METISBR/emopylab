@@ -4,30 +4,10 @@
 Reference:
 H. Zille, H. Ishibuchi, S. Mostaghim, and Y. Nojima. A framework for large-scale multiobjective
 optimization based on problem transformation. IEEE Transactions on Evolutionary Computation, 2018,
-22(2): 260-275. ----------------------------------------------------------------------- Copyright
-(C) 2020 Heiner Zille This work is licensed under the Creative Commons Attribution-NonCommercial-
-ShareAlike 4.0 International License. (CC BY-NC-SA 4.0). To view a copy of this license, visit
-http://creativecommons.org/licenses/by-nc-sa/4.0/ or see the pdf-file "License-CC-BY-NC-SA-4.0.pdf"
-that came with this code. You are free to: * Share ? copy and redistribute the material in any
-medium or format * Adapt ? remix, transform, and build upon the material Under the following terms:
-* Attribution ? You must give appropriate credit, provide a link to the license, and indicate if
-changes were made. You may do so in any reasonable manner, but not in any way that suggests the
-licensor endorses you or your use. * NonCommercial ? You may not use the material for commercial
-purposes. * ShareAlike ? If you remix, transform, or build upon the material, you must distribute
-your contributions under the same license as the original. * No additional restrictions ? You may
-not apply legal terms or technological measures that legally restrict others from doing anything the
-license permits. Author of this Code: Heiner Zille <heiner.zille@ovgu.de> or
-<heiner.zille@gmail.com> This code is based on the following publications: 1) Heiner Zille "Large-
-scale Multi-objective Optimisation: New Approaches and a Classification of the State-of-the-Art" PhD
-Thesis, Otto von Guericke University Magdeburg, 2019 http://dx.doi.org/10.25673/32063 2) Heiner
-Zille and Sanaz Mostaghim "Comparison Study of Large-scale Optimisation Techniques on the LSMOP
-Benchmark Functions" IEEE Symposium Series on Computational Intelligence (SSCI), IEEE, Honolulu,
-Hawaii, November 2017 https://ieeexplore.ieee.org/document/8280974 3) Heiner Zille, Hisao Ishibuchi,
-Sanaz Mostaghim and Yusuke Nojima "A Framework for Large-scale Multi-objective Optimization based on
-Problem Transformation" IEEE Transactions on Evolutionary Computation, Vol. 22, Issue 2, pp.
-260-275, April 2018. http://ieeexplore.ieee.org/document/7929324 4) Heiner Zille, Hisao Ishibuchi,
-Sanaz Mostaghim and Yusuke Nojima "Weighted Optimization Framework for Large-scale Mullti-objective
-Optimization"
+22(2): 260-275.
+
+Based on code by Heiner Zille, Copyright (C) 2020, licensed under CC BY-NC-SA 4.0
+(http://creativecommons.org/licenses/by-nc-sa/4.0/); rewritten in Python with modifications.
 """
 
 from __future__ import annotations
