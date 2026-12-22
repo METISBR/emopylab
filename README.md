@@ -49,6 +49,7 @@ Scientific corrections to the catalog, a faster workspace, and light and dark th
 * **Workspace**: light (default) and dark themes, shorter start-up, results saved in the background, one worker pool per campaign, and convergence curves plotted against the recorded function evaluations.
 * **CLI**: `emopylab run` returns a non-zero exit code when a run fails.
 * **Packaging**: the installed package includes the data sets of the real-world problems.
+* **Manual**: `EmoPyLab_Manual_METISBr.pdf` rewritten for this version; every example in it was executed.
 * **Repository**: it holds the framework only; benchmark scripts and their outputs are no longer included.
 
 
