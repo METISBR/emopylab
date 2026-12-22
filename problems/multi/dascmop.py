@@ -49,15 +49,19 @@ class DASCMOP(Problem):
         return (self.n_var - self.n_obj + 1) + contrib.sum(axis=1)[:, None]
 
     def g3(self, X):
-        # DASCMOP9 applies one scalar shift to every trailing variable (temp = D - M + 1).
-        temp = self.n_var - self.n_obj + 1
-        shift = np.cos(0.25 * np.pi * temp * (X[:, 0:1] + X[:, 1:2]) / self.n_var)
+        # Each trailing variable has its own shift, which depends on its (1-based) index j (Table 2 of the paper).
+        j = np.arange(self.n_obj, self.n_var + 1)
+        shift = np.cos(0.25 * np.pi * j * (X[:, 0:1] + X[:, 1:2]) / self.n_var)
         contrib = (X[:, self.n_obj - 1 :] - shift) ** 2
         return contrib.sum(axis=1)[:, None]
 
     def _calc_pareto_front(self, n_pareto_points: int = 1000):
         idx = _dascmop_index_from_name(self.__class__.__name__)
-        return None if idx is None else _fronts.dascmop(idx, max(300, int(n_pareto_points)), self)
+        # The reference fronts were derived for these difficulties; another triplet moves the front.
+        expected = (0.0, 0.5, 0.5) if idx in (1, 2) else (0.5, 0.5, 0.5)
+        if idx is None or (self.eta, self.zeta, self.gamma) != expected:
+            return None
+        return _fronts.dascmop(idx, max(300, int(n_pareto_points)), self)
 
 
 class DASCMOP1(DASCMOP):
@@ -80,7 +84,7 @@ class DASCMOP1(DASCMOP):
         c = np.zeros((X.shape[0], 2 + p_k.shape[1]))
         c[:, 0] = np.sin(a * np.pi * X[:, 0]) - b
         if self.zeta == 1.0:
-            c[:, 1:2] = np.abs(e - g) - 1e-4
+            c[:, 1:2] = 1e-4 - np.abs(e - g)
         else:
             c[:, 1:2] = (e - g) * (g - d)
 
@@ -184,7 +188,7 @@ class DASCMOP7(DASCMOP):
         c[:, 0] = np.sin(a * np.pi * X[:, 0]) - b
         c[:, 1] = np.cos(a * np.pi * X[:, 1]) - b
         if self.zeta == 1.0:
-            c[:, 2:3] = np.abs(e - g) - 1e-4
+            c[:, 2:3] = 1e-4 - np.abs(e - g)
         else:
             c[:, 2:3] = (e - g) * (g - d)
 

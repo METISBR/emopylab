@@ -1,4 +1,10 @@
-"""EmoPyLab Native MOEA/D Solver."""
+"""EmoPyLab Native MOEA/D Solver.
+
+Reference
+---------
+Q. Zhang and H. Li. MOEA/D: A multiobjective evolutionary algorithm based on decomposition.
+IEEE Transactions on Evolutionary Computation, 2007, 11(6): 712-731.
+"""
 
 from __future__ import annotations
 

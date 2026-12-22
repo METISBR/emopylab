@@ -241,7 +241,7 @@ class BBOB_F7(_BaseBBOBXopt):
         super().__init__(n_var=n_var, xopt=xopt, **kwargs)
         self.Q = _orth_from_seed(1, self.n_var)
         self.R = _orth_from_seed(2, self.n_var)
-        self.DR = _diag_matrix(_diag_power(10.0, 0.5, self.n_var, np)) @ self.R
+        self.DR = self.R @ _diag_matrix(_diag_power(10.0, 0.5, self.n_var, np))
         self.w2 = _diag_power(10.0, 2.0, self.n_var, np)
 
     def _evaluate(self, x, out, *args, **kwargs):
@@ -252,8 +252,8 @@ class BBOB_F7(_BaseBBOBXopt):
         z = (x - xopt) @ _mat(xp, self.DR)
         zh = xp.floor(0.5 + 10.0 * z) / 10.0
         zh = xp.where(xp.abs(z) > 0.5, xp.floor(0.5 + z), zh)
-        term1 = xp.abs(zh[:, 0]) / 1e4
-        zq = z @ _mat(xp, self.Q)
+        term1 = xp.abs(z[:, 0]) / 1e4            # before rounding; the sum uses the rounded vector
+        zq = zh @ _mat(xp, self.Q)
         term2 = xp.sum(_mat(xp, self.w2)[xp.newaxis, :] * zq**2, axis=1)
         f = 0.1 * xp.maximum(term1, term2) + _fpen(x_raw, xp)
         self._out(out, f)
@@ -416,7 +416,7 @@ class BBOB_F17(_BaseBBOBXopt):
         super().__init__(n_var=n_var, xopt=xopt, **kwargs)
         self.Q = _orth_from_seed(1, self.n_var)
         self.R = _orth_from_seed(2, self.n_var)
-        self.DQ = _diag_matrix(_diag_power(10.0, 0.5, self.n_var, np)) @ self.Q
+        self.DQ = self.Q @ _diag_matrix(_diag_power(10.0, 0.5, self.n_var, np))
 
     def _evaluate(self, x, out, *args, **kwargs):
         xp = self._xp()
@@ -439,7 +439,7 @@ class BBOB_F18(_BaseBBOBXopt):
         super().__init__(n_var=n_var, xopt=xopt, **kwargs)
         self.Q = _orth_from_seed(1, self.n_var)
         self.R = _orth_from_seed(2, self.n_var)
-        self.DQ = _diag_matrix(_diag_power(1000.0, 0.5, self.n_var, np)) @ self.Q
+        self.DQ = self.Q @ _diag_matrix(_diag_power(1000.0, 0.5, self.n_var, np))
 
     def _evaluate(self, x, out, *args, **kwargs):
         xp = self._xp()
@@ -529,13 +529,14 @@ class _BaseGallagher(_BaseBBOB):
         self.C = []
         self.A = []
         idx = np.arange(0, d, dtype=float) / max(1, d - 1)
-        for a in alpha:
-            c = np.diag(np.power(a, 0.5 * idx)) / (a**0.25)
+        order = _seed_rng(5)
+        for a in alpha:                            # the diagonal of each peak is permuted at random
+            c = np.diag(np.power(a, 0.5 * idx)[order.permutation(d)]) / (a**0.25)
             self.C.append(c)
             self.A.append(self.R.T @ c @ self.R)
-        y0 = _seed_rng(3).rand() * self._Y0_SPAN + self._Y0_SHIFT
-        yr = _seed_rng(4).rand(self._N_PEAKS - 1) * self._YR_SPAN + self._YR_SHIFT
-        self.y = np.concatenate([[y0], yr]).astype(float)
+        y0 = _seed_rng(3).rand(1, d) * self._Y0_SPAN + self._Y0_SHIFT
+        yr = _seed_rng(4).rand(self._N_PEAKS - 1, d) * self._YR_SPAN + self._YR_SHIFT
+        self.y = np.vstack([y0, yr])
         self.w = np.concatenate([[10.0], 1.1 + 8.0 * np.arange(0, self._N_PEAKS - 1, dtype=float) / max(1, self._N_PEAKS - 2)])
         xl, xu = self._bounds(d)
         super().__init__(n_var=d, n_obj=1, xl=xl, xu=xu, vtype=float, **kwargs)
@@ -620,7 +621,7 @@ class BBOB_F24(_BaseBBOB):
         s = 1.0 - 1.0 / (2.0 * math.sqrt(float(self.n_var) + 20.0) - 8.2)
         c1 = xp.sum((x0 - 2.5) ** 2, axis=1)
         c2 = float(self.n_var) + s * xp.sum((x0 + math.sqrt(5.25 / s)) ** 2, axis=1)
-        f = xp.minimum(c1, c2) + 10.0 * (float(self.n_var) - xp.sum(xp.cos(2.0 * xp.pi * z), axis=1)) + 1e4 * _fpen(x0, xp)
+        f = xp.minimum(c1, c2) + 10.0 * (float(self.n_var) - xp.sum(xp.cos(2.0 * xp.pi * z), axis=1)) + 1e4 * _fpen(x, xp)
         self._out(out, f)
 
 

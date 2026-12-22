@@ -93,7 +93,7 @@ def _griewank(x: np.ndarray) -> np.ndarray:
     if xx.shape[1] == 0:
         return np.zeros(xx.shape[0], dtype=float)
     idx = np.sqrt(np.arange(1, xx.shape[1] + 1, dtype=float))
-    return np.sum(xx**2, axis=1) / 4000.0 - np.prod(np.cos(xx) / idx[None, :], axis=1) + 1.0
+    return np.sum(xx**2, axis=1) / 4000.0 - np.prod(np.cos(xx / idx[None, :]), axis=1) + 1.0
 
 
 def _ackley(x: np.ndarray) -> np.ndarray:
@@ -129,8 +129,7 @@ def _schwefel_shifted(x: np.ndarray) -> np.ndarray:
     mask_lo = z < -500.0
     if np.any(mask_lo):
         temp = np.mod(np.abs(z[mask_lo]), 500.0) - 500.0
-        # Matches the MATLAB source (linear term, not squared).
-        g[mask_lo] = temp * np.sin(np.sqrt(np.abs(temp))) - (z[mask_lo] - 500.0) / 10000.0 / d
+        g[mask_lo] = temp * np.sin(np.sqrt(np.abs(temp))) - (z[mask_lo] + 500.0) ** 2 / 10000.0 / d
     return 418.9829 * d - np.sum(g, axis=1)
 
 
@@ -156,7 +155,7 @@ def _hgbat(x: np.ndarray) -> np.ndarray:
 def _happycat(x: np.ndarray) -> np.ndarray:
     if x.shape[1] == 0:
         return np.zeros(x.shape[0], dtype=float)
-    xx = 0.05 * x
+    xx = 0.05 * x - 1.0
     s2 = np.sum(xx**2, axis=1)
     s1 = np.sum(xx, axis=1)
     d = float(x.shape[1])
@@ -257,7 +256,7 @@ class CEC2020_F2(_BaseCEC2020):
         mask_lo = zz < -500.0
         if np.any(mask_lo):
             temp = np.mod(np.abs(zz[mask_lo]), 500.0) - 500.0
-            g[mask_lo] = temp * np.sin(np.sqrt(np.abs(temp))) - (zz[mask_lo] - 500.0) / 10000.0 / self.n_var
+            g[mask_lo] = temp * np.sin(np.sqrt(np.abs(temp))) - (zz[mask_lo] + 500.0) ** 2 / 10000.0 / self.n_var
         f = 1100.0 + 418.9829 * self.n_var - np.sum(g, axis=1)
         self._out(out, f)
 
@@ -310,7 +309,7 @@ class _BaseCEC2020Hybrid(_BaseCEC2020):
         else:
             sizes = np.ceil(np.asarray(self._PARTITION, dtype=float) * self.n_var).astype(int).tolist()
             if sizes:
-                sizes[0] = int(self.n_var - sum(sizes[1:]))
+                sizes[-1] = int(self.n_var - sum(sizes[:-1]))
         self.S = _partition_indices(self.S_perm, sizes)
 
     def _evaluate(self, x, out, *args, **kwargs):

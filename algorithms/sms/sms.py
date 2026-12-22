@@ -1,4 +1,10 @@
-"""EmoPyLab SMS-EMOA and tournament selection helpers."""
+"""EmoPyLab SMS-EMOA and tournament selection helpers.
+
+Reference
+---------
+N. Beume, B. Naujoks and M. Emmerich. SMS-EMOA: Multiobjective selection based on dominated hypervolume.
+European Journal of Operational Research, 2007, 181(3): 1653-1669.
+"""
 
 from __future__ import annotations
 

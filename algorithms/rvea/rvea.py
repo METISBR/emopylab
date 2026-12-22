@@ -1,4 +1,10 @@
-"""EmoPyLab Native RVEA (Reference Vector Guided Evolutionary Algorithm)."""
+"""EmoPyLab Native RVEA (Reference Vector Guided Evolutionary Algorithm).
+
+Reference
+---------
+R. Cheng, Y. Jin, M. Olhofer and B. Sendhoff. A reference vector guided evolutionary algorithm for many-objective
+optimization. IEEE Transactions on Evolutionary Computation, 2016, 20(5): 773-791.
+"""
 
 from __future__ import annotations
 

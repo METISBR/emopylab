@@ -2427,6 +2427,7 @@ def _build_metric_callable_from_entry(entry: Any, context: dict[str, Any]) -> Ca
         produced = _call_factory_callable(
             entry,
             {
+                **context,  # ``create_metric(context)`` reads the reference front and the rest from here
                 "config": context,
                 "n_var": int(context.get("n_var", 30)),
                 "n_obj": int(context.get("n_obj", 2)),
@@ -4297,7 +4298,7 @@ class ExperimentBridge(QObject):
             pareto_fronts_payload: dict[str, list[list[float]] | None] = {}
             backend_labels: set[str] = set()
             backend_codes: set[str] = set()
-            child_manifest_hashes: list[str] = []
+            child_seeds: list[int] = []
             profile_compare_enabled = False
             first_pareto_front = None
             done_problems = 0
@@ -4317,6 +4318,8 @@ class ExperimentBridge(QObject):
                     sub_config = dict(original_config)
                     sub_config["problem_id"] = problem_id
                     sub_config["problem_ids"] = [problem_id]
+                    # The list of the whole experiment would make the nested call run its first problem every time.
+                    sub_config["problem_entries"] = []
                     sub_config["problem_instance_id"] = problem_instance_id
                     if problem_label_override:
                         sub_config["problem_label_override"] = problem_label_override
@@ -4365,9 +4368,7 @@ class ExperimentBridge(QObject):
                     profile_compare_enabled = profile_compare_enabled or bool(payload.get("profile_compare_enabled", False))
                     child_manifest = payload.get("execution_manifest")
                     if isinstance(child_manifest, dict):
-                        child_hash = str(child_manifest.get("manifest_sha256", "")).strip()
-                        if child_hash:
-                            child_manifest_hashes.append(child_hash)
+                        child_seeds.extend(child_manifest.get("seed_plan", {}).get("seeds", []))
 
                     done_problems += 1
                     emit_progress(
@@ -4387,15 +4388,10 @@ class ExperimentBridge(QObject):
                 execution_backend_label = "CPU"
                 execution_backend_code = "cpu"
 
-            merged_seed_plan = {
-                "mode": str(self.config.get("seed_mode", SEED_MODE_RANDOM)).strip().lower(),
-                "deterministic": False,
-                "base_seed": _normalize_seed_value(self.config.get("seed_base", 1), default=1),
-                "step": _positive_int(self.config.get("seed_step", 1), 1, minimum=1),
-                "provided_sequence": [],
-                "seeds": [],
-                "child_manifest_hashes": child_manifest_hashes,
-            }
+            # Fixed and Sequence repeat the same seeds in every problem; Random draws them again, so list them all.
+            merged_seed_plan = build_seed_plan(self.config, max(1, int(self.config.get("n_runs", 1))))
+            if not merged_seed_plan["deterministic"]:
+                merged_seed_plan["seeds"] = child_seeds
             execution_manifest = build_execution_manifest(
                 config=self.config,
                 seed_plan=merged_seed_plan,
@@ -5162,11 +5158,11 @@ class ExperimentBridge(QObject):
                     emit_progress(progress, f"{algo_spec.label} trial {run_index} skipped")
 
         tasks = [(algo, idx) for algo in valid_algorithms for idx in range(1, n_runs + 1)]
-        seed_plan = build_seed_plan(self.config, len(tasks))
-        seed_lookup: dict[tuple[str, int], int] = {}
-        for idx, task in enumerate(tasks):
-            algo_spec, run_idx = task
-            seed_lookup[(algo_spec.id, int(run_idx))] = int(seed_plan["seeds"][idx])
+        # One seed per run, shared by all algorithms: the statistics pair run i of one algorithm with run i of the other.
+        seed_plan = build_seed_plan(self.config, n_runs)
+        seed_lookup: dict[tuple[str, int], int] = {
+            (algo_spec.id, int(run_idx)): int(seed_plan["seeds"][run_idx - 1]) for algo_spec, run_idx in tasks
+        }
 
         # -----------------------------------------------------------
         # Decide whether ProcessPoolExecutor is viable or whether the
@@ -14211,10 +14207,10 @@ class EmoPyLabMainWindow(QMainWindow):
         elif mode == SEED_MODE_SEQUENCE:
             self.exp_seed_label.setText(
                 "Sequence mode: seeds follow base + index * step "
-                f"({self.exp_seed_base_spin.value()} + i*{self.exp_seed_step_spin.value()})."
+                f"({self.exp_seed_base_spin.value()} + i*{self.exp_seed_step_spin.value()}), the same in every algorithm."
             )
         else:
-            self.exp_seed_label.setText("Random mode: each run uses an automatically generated seed.")
+            self.exp_seed_label.setText("Random mode: each run uses an automatically generated seed, the same in every algorithm.")
 
     @Slot()
     def _on_crossover_changed(self) -> None:

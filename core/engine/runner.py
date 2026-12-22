@@ -98,34 +98,27 @@ def _resolve_problem_instance(problem_name: str, n_var: Optional[int] = None, n_
     except Exception:
         pass
 
-    # 2. Try local EmoPyLab problem catalog (many, multi, single)
-    root_dir = Path(__file__).resolve().parent.parent.parent
-    prob_dir = root_dir / "problems"
-    for py_path in prob_dir.rglob("*.py"):
-        if py_path.name.startswith("_"):
-            continue
-        try:
-            rel_parts = py_path.relative_to(root_dir).with_suffix("").parts
-            mod_name = ".".join(rel_parts)
-            mod = importlib.import_module(mod_name)
-            for attr_name in dir(mod):
-                if attr_name.upper().replace("_", "").replace("-", "") == name_clean:
-                    cls = getattr(mod, attr_name)
-                    if inspect.isclass(cls):
-                        inst_kwargs = dict(kwargs)
-                        if n_var is not None:
-                            inst_kwargs["n_var"] = n_var
-                        if n_obj is not None:
-                            inst_kwargs["n_obj"] = n_obj
-                        return cls(**inst_kwargs)
-        except Exception:
-            continue
+    # 2. The catalog and the files that the user added, by the same rules as ``problems.get_problem``
+    from problems.registry import get_problem, list_problem_names
 
-    raise ValueError(f"Problem '{problem_name}' could not be resolved in EmoPyLab catalog.")
+    options = {**kwargs, **{key: value for key, value in (("n_var", n_var), ("n_obj", n_obj)) if value is not None}}
+    names = {known.upper().replace("_", ""): known for known in list_problem_names()}
+    known = names.get(name_clean)
+    try:
+        return get_problem(known or problem_name, **options)
+    except ValueError as exc:
+        if known is None and str(exc).startswith("Unknown problem"):
+            raise ValueError(f"Problem '{problem_name}' could not be resolved in EmoPyLab catalog.") from exc
+        raise ValueError(f"Problem '{problem_name}' could not be created: {exc}") from exc
+    except Exception as exc:
+        raise ValueError(f"Problem '{problem_name}' could not be created: {exc}") from exc
 
 
-def _resolve_algorithm_instance(algorithm_name: str, pop_size: int = 100, **kwargs: Any) -> Any:
-    """Dynamically resolve and instantiate an algorithm from the EmoPyLab catalog."""
+def _resolve_algorithm_instance(algorithm_name: str, pop_size: int = 100, *, problem_n_obj: Optional[int] = None, **kwargs: Any) -> Any:
+    """Dynamically resolve and instantiate an algorithm from the EmoPyLab catalog.
+
+    ``problem_n_obj`` is the number of objectives of the problem, for the solvers that need reference directions.
+    """
     name_clean = algorithm_name.upper().replace("_", "").replace("-", "")
 
     # 1. Try canonical algorithms.*
@@ -152,7 +145,7 @@ def _resolve_algorithm_instance(algorithm_name: str, pop_size: int = 100, **kwar
         try:
             from algorithms.moead import MOEAD
             from util.ref_dirs import get_reference_directions
-            n_obj = kwargs.get("n_obj", 3)
+            n_obj = int(kwargs.get("n_obj") or problem_n_obj or 3)
             ref_dirs = kwargs.get("ref_dirs")
             if ref_dirs is None:
                 ref_dirs = get_reference_directions("mud", n_obj=n_obj, n_points=pop_size)
@@ -233,7 +226,7 @@ def _resolve_algorithm_instance(algorithm_name: str, pop_size: int = 100, **kwar
                                 from util.ref_dirs import get_reference_directions
 
                                 inst_kwargs["ref_dirs"] = get_reference_directions(
-                                    "mud", n_obj=int(kwargs.get("n_obj", 3)), n_points=pop_size)
+                                    "mud", n_obj=int(kwargs.get("n_obj") or problem_n_obj or 3), n_points=pop_size)
                             return cls(**inst_kwargs)
                         except Exception:
                             return cls()
@@ -279,7 +272,8 @@ def run_single_optimization(
         algo_kwargs = custom_algo_params or {}
         if n_obj is not None:
             algo_kwargs["n_obj"] = n_obj
-        algorithm = _resolve_algorithm_instance(algorithm_name, pop_size=pop_size, **algo_kwargs)
+        algorithm = _resolve_algorithm_instance(
+            algorithm_name, pop_size=pop_size, problem_n_obj=int(problem.n_obj), **algo_kwargs)
         
         from core.optimize import minimize
         from core.callback import Callback

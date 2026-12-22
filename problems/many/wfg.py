@@ -206,8 +206,23 @@ class WFG2(WFG):
         out["F"] = self._calculate(y, self.S, h)
 
     def _calc_pareto_front(self, ref_dirs=None, n_pareto_points=1000, **kwargs):
-        return non_dominated(self._front_of_convex_shape(
-            lambda x: _shape_disconnected(x, alpha=1.0, beta=1.0, A=5.0), ref_dirs, n_pareto_points))
+        def last_shape(x):
+            return _shape_disconnected(x, alpha=1.0, beta=1.0, A=5.0)
+
+        # The other objectives grow with the first parameter, so a point is optimal only if no smaller value of the
+        # parameter gives a lower last objective. A sample of the front cannot tell this near the gaps.
+        grid = np.linspace(0.0, 1.0, 200_001)
+        lowest = np.minimum.accumulate(last_shape(grid))
+
+        def optimal_shape(x):
+            x = np.asarray(x, dtype=float)
+            shape = last_shape(x)
+            return np.where(shape <= np.interp(x, grid, lowest) + 1e-9, shape, np.nan)
+
+        front = self._front_of_convex_shape(optimal_shape, ref_dirs, n_pareto_points)
+        front = front[np.isfinite(front).all(axis=1)]
+        _, first = np.unique(front.round(12), axis=0, return_index=True)  # directions through a gap end at its edge
+        return non_dominated(front[np.sort(first)])
 
 
 class WFG3(WFG):
@@ -423,11 +438,6 @@ class WFG9(WFG):
 
         ret = X * (2 * (np.arange(self.n_var) + 1))
         return ret
-
-    def _calc_pareto_front(self, ref_dirs=None):
-        if ref_dirs is None:
-            ref_dirs = get_ref_dirs(self.n_obj)
-        return generic_sphere(ref_dirs) * self.S
 
 
 # ---------------------------------------------------------------------------------------------------------

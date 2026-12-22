@@ -63,10 +63,13 @@ class WeldedBeam(TensorProblem):
         F = hstack([f1, f2])
 
         # Constraints (shear stress, bending stress, geometry, buckling)
-        g1 = 13600.0 - (6000.0 / (np.sqrt(2.0) * x1 * x2))
+        r2 = x2 ** 2 / 4.0 + ((x1 + x3) / 2.0) ** 2
+        t1 = 6000.0 / (np.sqrt(2.0) * x1 * x2)
+        t2 = 6000.0 * (14.0 + x2 / 2.0) * xp.sqrt(r2) / (np.sqrt(2.0) * x1 * x2 * (x2 ** 2 / 12.0 + ((x1 + x3) / 2.0) ** 2))
+        g1 = 13600.0 - xp.sqrt(t1 ** 2 + t2 ** 2 + t1 * t2 * x2 / xp.sqrt(r2))
         g2 = 30000.0 - (504000.0 / (x4 * (x3 ** 2)))
         g3 = x4 - x1
-        g4 = 6000.0 - (64746.022 * (1.0 - 0.0282346 * x3) * x3 * (x4 ** 3))
+        g4 = 64746.022 * (1.0 - 0.0282346 * x3) * x3 * (x4 ** 3) - 6000.0
 
         G = hstack([-g1, -g2, -g3, -g4])
         return F, G

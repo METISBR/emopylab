@@ -125,6 +125,7 @@ class CEC2008_F3(_BaseCEC2008):
 
     def _evaluate(self, x, out, *args, **kwargs):
         xp, _x, z = self._prepare_shifted(x)
+        z = z + 1.0
         f = xp.sum(100.0 * (z[:, :-1] ** 2 - z[:, 1:]) ** 2 + (z[:, :-1] - 1.0) ** 2, axis=1)
         self._out(out, f)
 
