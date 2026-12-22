@@ -237,7 +237,9 @@ def run_friedman(
     result["avg_ranks"] = [float(v) for v in avg_ranks]
 
     centered = rank_sum - (n_blocks * (n_algorithms + 1) / 2.0)
-    denom = (n_blocks**2) * (n_algorithms**3 - n_algorithms)
+    # Ties lower the largest sum of squares that the ranks can reach (same correction as in the Friedman statistic).
+    ties = sum(float(np.sum(count**3 - count)) for count in (np.unique(row, return_counts=True)[1] for row in data))
+    denom = (n_blocks**2) * (n_algorithms**3 - n_algorithms) - n_blocks * ties
     if denom > 0:
         result["kendall_w"] = float(12.0 * np.sum(centered * centered) / denom)
 

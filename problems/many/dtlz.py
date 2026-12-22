@@ -479,7 +479,7 @@ class C1_DTLZ3(_BaseDTLZ):
         xp = self._xp()
         x = _clip_x(x, self.xl, self.xu, xp)
         xm = x[:, self.n_obj - 1 :]
-        g = 10.0 * (self.n_var - self.n_obj + 1 + xp.sum((xm - 0.5) ** 2 - xp.cos(20.0 * xp.pi * (xm - 0.5)), axis=1))
+        g = 100.0 * (self.n_var - self.n_obj + 1 + xp.sum((xm - 0.5) ** 2 - xp.cos(20.0 * xp.pi * (xm - 0.5)), axis=1))
         f = _obj_dtlz2_like(x, self.n_obj, g, xp)
         if self.n_obj == 2:
             r = 6.0
@@ -584,7 +584,7 @@ class DC1_DTLZ3(_BaseDTLZ):
         xp = self._xp()
         x = _clip_x(x, self.xl, self.xu, xp)
         xm = x[:, self.n_obj - 1 :]
-        g = 10.0 * (self.n_var - self.n_obj + 1 + xp.sum((xm - 0.5) ** 2 - xp.cos(20.0 * xp.pi * (xm - 0.5)), axis=1))
+        g = 100.0 * (self.n_var - self.n_obj + 1 + xp.sum((xm - 0.5) ** 2 - xp.cos(20.0 * xp.pi * (xm - 0.5)), axis=1))
         f = _obj_dtlz2_like(x, self.n_obj, g, xp)
         c = 0.5 - xp.cos(3.0 * xp.pi * x[:, 0])
         out["F"] = _to_numpy(f)
@@ -623,7 +623,7 @@ class DC2_DTLZ3(_BaseDTLZ):
         xp = self._xp()
         x = _clip_x(x, self.xl, self.xu, xp)
         xm = x[:, self.n_obj - 1 :]
-        g = 10.0 * (self.n_var - self.n_obj + 1 + xp.sum((xm - 0.5) ** 2 - xp.cos(20.0 * xp.pi * (xm - 0.5)), axis=1))
+        g = 100.0 * (self.n_var - self.n_obj + 1 + xp.sum((xm - 0.5) ** 2 - xp.cos(20.0 * xp.pi * (xm - 0.5)), axis=1))
         f = _obj_dtlz2_like(x, self.n_obj, g, xp)
         c1 = 0.5 - xp.cos(3.0 * xp.pi * g)
         c2 = 0.5 - xp.exp(-g)
@@ -663,7 +663,7 @@ class DC3_DTLZ3(_BaseDTLZ):
         xp = self._xp()
         x = _clip_x(x, self.xl, self.xu, xp)
         xm = x[:, self.n_obj - 1 :]
-        g = 10.0 * (self.n_var - self.n_obj + 1 + xp.sum((xm - 0.5) ** 2 - xp.cos(20.0 * xp.pi * (xm - 0.5)), axis=1))
+        g = 100.0 * (self.n_var - self.n_obj + 1 + xp.sum((xm - 0.5) ** 2 - xp.cos(20.0 * xp.pi * (xm - 0.5)), axis=1))
         f = _obj_dtlz2_like(x, self.n_obj, g, xp)
         c_dec = 0.5 - xp.cos(3.0 * xp.pi * x[:, : self.n_obj - 1])
         c_g = (0.5 - xp.cos(3.0 * xp.pi * g))[:, None]

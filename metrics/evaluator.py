@@ -1,6 +1,6 @@
 """Deep Performance Metric Evaluator and Quality Indicator Suite for EmoPyLab.
 
-This module unifies metric evaluation (HV, IGD, IGDp, GD, DeltaP, Spacing, Spread, etc.)
+This module unifies metric evaluation (HV, IGD, IGD+, GD, GD+, Delta_p, R2 and Spacing)
 behind a minimal, deep interface with adaptive hardware/dimension dispatching.
 """
 
@@ -12,7 +12,7 @@ import numpy as np
 
 from metrics._distances import distance_minima as _distance_minima
 from metrics._distances import spacing_minima as _spacing_minima
-from metrics.indicators import HV as _NativeHV, R2 as _NativeR2
+from metrics.indicators import GDPlus as _NativeGDPlus, HV as _NativeHV, R2 as _NativeR2
 
 try:
     from util.nds.non_dominated_sorting import NonDominatedSorting
@@ -223,6 +223,10 @@ def r2_indicator(
 # Deep Metric Evaluator
 # ---------------------------------------------------------------------------
 
+class UnknownMetricError(ValueError):
+    """The name is not one of the indicators of :class:`MetricEvaluator`."""
+
+
 class MetricEvaluator:
     """Deep Module presenting a single unified seam for metric evaluation.
 
@@ -248,6 +252,9 @@ class MetricEvaluator:
         pf_arr = _as_2d_float(pf) if pf is not None else None
 
         normalized_name = name.upper().replace("_", "").replace("-", "")
+
+        # The accelerated versions of Delta_p only have the default, p = 1.
+        mean_distances = float(ctx.get("p", 1.0)) == 1.0
 
         # Check for active hardware accelerator (MLX on Apple Silicon or PyTorch on CUDA/MPS)
         backend = ctx.get("backend")
@@ -277,7 +284,7 @@ class MetricEvaluator:
                     val = MLX_METRICS["Spacing_MLX"](front, ctx)
                     if not np.isnan(val):
                         return val
-                elif normalized_name in {"DELTAP", "DELTAPLUS", "HAUSDORFF"} and "DeltaP_MLX" in MLX_METRICS:
+                elif mean_distances and normalized_name in {"DELTAP", "DELTAPLUS", "HAUSDORFF"} and "DeltaP_MLX" in MLX_METRICS:
                     val = MLX_METRICS["DeltaP_MLX"](front, ctx)
                     if not np.isnan(val):
                         return val
@@ -303,7 +310,7 @@ class MetricEvaluator:
                     val = TORCH_METRICS["Spacing_Torch"](front, ctx)
                     if not np.isnan(val):
                         return val
-                elif normalized_name in {"DELTAP", "DELTAPLUS", "HAUSDORFF"} and "DeltaP_Torch" in TORCH_METRICS:
+                elif mean_distances and normalized_name in {"DELTAP", "DELTAPLUS", "HAUSDORFF"} and "DeltaP_Torch" in TORCH_METRICS:
                     val = TORCH_METRICS["DeltaP_Torch"](front, ctx)
                     if not np.isnan(val):
                         return val
@@ -329,7 +336,7 @@ class MetricEvaluator:
                     val = JAX_METRICS["Spacing_JAX"](front, ctx)
                     if not np.isnan(val):
                         return val
-                elif normalized_name in {"DELTAP", "DELTAPLUS", "HAUSDORFF"} and "DeltaP_JAX" in JAX_METRICS:
+                elif mean_distances and normalized_name in {"DELTAP", "DELTAPLUS", "HAUSDORFF"} and "DeltaP_JAX" in JAX_METRICS:
                     val = JAX_METRICS["DeltaP_JAX"](front, ctx)
                     if not np.isnan(val):
                         return val
@@ -354,10 +361,9 @@ class MetricEvaluator:
             return _gd_value(F, pf_arr)
 
         if normalized_name in {"GDP", "GDPLUS"}:
-            if pf_arr is None or pf_arr.size == 0:
+            if pf_arr is None or pf_arr.size == 0 or F.size == 0 or F.shape[1] != pf_arr.shape[1]:
                 return float("nan")
-            from metrics.community_metrics import _gd_value
-            return _gd_value(F, pf_arr)
+            return _NativeGDPlus(pf_arr)(F)
 
         if normalized_name in {"DELTAP", "DELTAPLUS", "HAUSDORFF"}:
             if pf_arr is None or pf_arr.size == 0:
@@ -387,7 +393,7 @@ class MetricEvaluator:
             return spacing(F)
 
         if normalized_name in {"R2", "R2INDICATOR"}:
-            W = ctx.get("ref_dirs") or ctx.get("weights") or ctx.get("W")
+            W = next((ctx[key] for key in ("ref_dirs", "weights", "W") if ctx.get(key) is not None), None)
             p_part = ctx.get("r2_partitions")
             return r2_indicator(
                 F,
@@ -395,6 +401,8 @@ class MetricEvaluator:
                 W=W,
                 n_partitions=p_part,
             )
+
+        raise UnknownMetricError(f"Unknown metric {metric_name!r}.")
 
 def evaluate_front(
     F: np.ndarray,
@@ -417,6 +425,8 @@ def evaluate_front(
             val = evaluator.evaluate(m, F, context=ctx)
             if not np.isnan(val):
                 results[m] = float(val)
+        except UnknownMetricError:
+            raise  # a misspelt name must not look like an indicator without a value
         except Exception:
             continue
 

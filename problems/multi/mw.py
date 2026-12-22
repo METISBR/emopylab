@@ -84,12 +84,12 @@ class MW1(_MW):
         out["F"] = np.column_stack([f0, f1])
         out["G"] = g0.reshape((-1, 1))
 
-    def _calc_pareto_front(self, ref_dirs=None):
+    def _calc_pareto_front(self, ref_dirs=None, n_pareto_points=None, **kwargs):
         if ref_dirs is None:
-            F = np.zeros((100, 2))
-            F[:, 0] = np.linspace(0, 1, 100)
+            F = np.zeros((int(n_pareto_points or 100), 2))
+            F[:, 0] = np.linspace(0, 1, len(F))
         else:
-            F = ref_dirs
+            F = np.array(ref_dirs, dtype=float)
         F[:, 1] = 1 - 0.85 * F[:, 0]
         l = np.sqrt(2) * F[:, 1] - np.sqrt(2) * F[:, 0]
         c = 1 - F[:, 0] - F[:, 1] + 0.5 * np.sin(2 * np.pi * l) ** 8
@@ -110,12 +110,12 @@ class MW2(_MW):
         out["F"] = np.column_stack([f0, f1])
         out["G"] = g0.reshape((-1, 1))
 
-    def _calc_pareto_front(self, ref_dirs=None):
+    def _calc_pareto_front(self, ref_dirs=None, n_pareto_points=None, **kwargs):
         if ref_dirs is None:
-            F = np.zeros((100, 2))
-            F[:, 0] = np.linspace(0, 1, 100)
+            F = np.zeros((int(n_pareto_points or 100), 2))
+            F[:, 0] = np.linspace(0, 1, len(F))
         else:
-            F = ref_dirs
+            F = np.array(ref_dirs, dtype=float)
         F[:, 1] = 1 - F[:, 0]
         return F
 
@@ -134,19 +134,17 @@ class MW3(_MW):
         out["F"] = np.column_stack([f0, f1])
         out["G"] = np.column_stack([g0, g1])
 
-    def _calc_pareto_front(self, ref_dirs=None):
+    def _calc_pareto_front(self, ref_dirs=None, n_pareto_points=None, **kwargs):
         if ref_dirs is None:
-            F = np.zeros((100, 2))
-            F[:, 0] = np.linspace(0, 1, 100)
+            F = np.zeros((int(n_pareto_points or 100), 2))
+            F[:, 0] = np.linspace(0, 1, len(F))
         else:
-            F = ref_dirs
+            F = np.array(ref_dirs, dtype=float)
         F[:, 1] = 1 - F[:, 0]
-        invalid = (0.85 - F[:, 0] - F[:, 1] + 0.3 * np.sin(0.75 * np.pi * np.sqrt(2) * (F[:, 1] - F[:, 0])) ** 2) > 0
-        while invalid.any():
-            F[invalid, :] *= 1.001
-            invalid = (0.85 - F[:, 0] - F[:, 1] + 0.3 * np.sin(
-                0.75 * np.pi * np.sqrt(2) * (F[:, 1] - F[:, 0])) ** 2) > 0
-        return F
+        def infeasible(F):
+            return (0.85 - F[:, 0] - F[:, 1] + 0.3 * np.sin(0.75 * np.pi * np.sqrt(2) * (F[:, 1] - F[:, 0])) ** 2) > 0
+
+        return _fronts.non_dominated(_fronts.push_out(F, infeasible))
 
 
 class MW4(_MW):
@@ -165,9 +163,9 @@ class MW4(_MW):
         out["F"] = f
         out["G"] = g0.reshape((-1, 1))
 
-    def _calc_pareto_front(self, ref_dirs=None):
+    def _calc_pareto_front(self, ref_dirs=None, n_pareto_points=None, **kwargs):
         if ref_dirs is None:
-            ref_dirs = get_ref_dirs(self.n_obj)
+            ref_dirs = get_ref_dirs(self.n_obj) if n_pareto_points is None else _fronts.uniform_simplex(int(n_pareto_points), self.n_obj)
         F = ref_dirs
         l = F[:, -1] - np.sum(F[:, :-1], axis=1)
         c = (1 + 0.4 * np.sin(2.5 * np.pi * l) ** 8) - np.sum(F, axis=1)
@@ -213,12 +211,12 @@ class MW6(_MW):
         out["F"] = np.column_stack([f0, f1])
         out["G"] = g0.reshape((-1, 1))
 
-    def _calc_pareto_front(self, ref_dirs=None):
+    def _calc_pareto_front(self, ref_dirs=None, n_pareto_points=None, **kwargs):
         if ref_dirs is None:
-            F = np.zeros((100, 2))
-            F[:, 0] = np.linspace(0, 1, 100)
+            F = np.zeros((int(n_pareto_points or 100), 2))
+            F[:, 0] = np.linspace(0, 1, len(F))
         else:
-            F = ref_dirs
+            F = np.array(ref_dirs, dtype=float)
         F[:, 1] = 1 - F[:, 0]
         F = F / np.sqrt(np.sum(F ** 2, axis=1) / 1.21).reshape((-1, 1))
         l = np.cos(6 * np.arctan(F[:, 1] / F[:, 0]) ** 4) ** 10
@@ -265,9 +263,9 @@ class MW8(_MW):
         out["F"] = f
         out["G"] = g0.reshape((-1, 1))
 
-    def _calc_pareto_front(self, ref_dirs=None):
+    def _calc_pareto_front(self, ref_dirs=None, n_pareto_points=None, **kwargs):
         if ref_dirs is None:
-            ref_dirs = get_ref_dirs(self.n_obj)
+            ref_dirs = get_ref_dirs(self.n_obj) if n_pareto_points is None else _fronts.uniform_simplex(int(n_pareto_points), self.n_obj)
 
         F = ref_dirs
         F = F / np.sqrt(np.sum(F ** 2, axis=1)).reshape((-1, 1))
@@ -346,22 +344,19 @@ class MW12(_MW):
         out["F"] = np.column_stack([f0, f1])
         out["G"] = np.column_stack([g0, g1])
 
-    def _calc_pareto_front(self, ref_dirs=None):
+    def _calc_pareto_front(self, ref_dirs=None, n_pareto_points=None, **kwargs):
         if ref_dirs is None:
-            F = np.zeros((100, 2))
-            F[:, 0] = np.linspace(0, 1, 100)
+            F = np.zeros((int(n_pareto_points or 100), 2))
+            F[:, 0] = np.linspace(0, 1, len(F))
         else:
-            F = ref_dirs
+            F = np.array(ref_dirs, dtype=float)
         F[:, 1] = 0.85 - 0.8 * F[:, 0] - 0.08 * np.abs(np.sin(3.2 * np.pi * F[:, 0]))
 
-        invalid = (1 - 0.8 * F[:, 0] - F[:, 1] + 0.08 * np.sin(2 * np.pi * (F[:, 1] - F[:, 0] / 1.5))) * (
+        def infeasible(F):
+            return (1 - 0.8 * F[:, 0] - F[:, 1] + 0.08 * np.sin(2 * np.pi * (F[:, 1] - F[:, 0] / 1.5))) * (
                 1.8 - 1.125 * F[:, 0] - F[:, 1] + 0.08 * np.sin(2 * np.pi * (F[:, 1] / 1.8 - F[:, 0] / 1.6))) > 0
-        while invalid.any():
-            F[invalid, :] *= 1.001
-            invalid = (1 - 0.8 * F[:, 0] - F[:, 1] + 0.08 * np.sin(2 * np.pi * (F[:, 1] - F[:, 0] / 1.5))) * (
-                    1.8 - 1.125 * F[:, 0] - F[:, 1] + 0.08 * np.sin(
-                2 * np.pi * (F[:, 1] / 1.8 - F[:, 0] / 1.6))) > 0
-        return F
+
+        return _fronts.non_dominated(_fronts.push_out(F, infeasible))
 
 
 class MW13(_MW):

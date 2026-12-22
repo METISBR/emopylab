@@ -62,15 +62,27 @@ def non_dominated(points: np.ndarray) -> np.ndarray:
 
 def push_out(points: np.ndarray, infeasible: Callable[[np.ndarray], np.ndarray], origin: float = 0.0,
              limit: float = np.inf) -> np.ndarray:
-    """Scale the infeasible points away from ``origin`` by 0.1 % steps; drop those that pass ``limit``."""
-    points = points.copy()
+    """Move the infeasible points away from ``origin`` to the edge of the region; drop those that pass ``limit``.
+
+    Steps of 0.1 % find the edge and bisection places the point on it, at the feasible side.
+    """
+    start = np.asarray(points, dtype=float) - origin
+    scale = np.ones(len(start))
     with np.errstate(divide="ignore", invalid="ignore"):
-        bad = infeasible(points)
+        bad = infeasible(start + origin)
+        moved = bad.copy()
+        kept = np.ones(len(start), dtype=bool)
         while bad.any():
-            points[bad] = (points[bad] - origin) * 1.001 + origin
-            points = points[~np.any(points > limit, axis=1)]
-            bad = infeasible(points)
-    return points
+            scale[bad] *= 1.001
+            now = start * scale[:, None] + origin
+            kept &= ~np.any(now > limit, axis=1)
+            bad = infeasible(now) & kept
+        inside, outside = scale / 1.001, scale.copy()
+        for _ in range(45):
+            middle = np.where(moved, (inside + outside) / 2, 1.0)
+            wrong = infeasible(start * middle[:, None] + origin)
+            inside, outside = np.where(wrong, middle, inside), np.where(wrong, outside, middle)
+    return (start * np.where(moved, outside, 1.0)[:, None] + origin)[kept]
 
 
 def _curve(n: int, f: Callable[[np.ndarray], np.ndarray], stop: float = 1.0) -> np.ndarray:

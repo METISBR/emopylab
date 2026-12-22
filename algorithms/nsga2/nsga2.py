@@ -1,4 +1,10 @@
-"""EmoPyLab Native NSGA-II Solver and binary tournament operator."""
+"""EmoPyLab Native NSGA-II Solver and binary tournament operator.
+
+Reference
+---------
+K. Deb, A. Pratap, S. Agarwal and T. Meyarivan. A fast and elitist multiobjective genetic algorithm: NSGA-II.
+IEEE Transactions on Evolutionary Computation, 2002, 6(2): 182-197.
+"""
 
 from __future__ import annotations
 

@@ -201,9 +201,10 @@ class SOP_F12(_BaseSimpleSOP):
 
     def _evaluate(self, x, out, *args, **kwargs):
         xp, x = self._prepare(x)
-        inner = 10.0 * xp.sin(xp.pi * x[:, 0]) ** 2
-        inner += xp.sum((x[:, :-1] - 1.0) ** 2 * (1.0 + 10.0 * xp.sin(xp.pi * x[:, 1:]) ** 2), axis=1)
-        inner += (x[:, -1] - 1.0) ** 2
+        y = 1.0 + (x + 1.0) / 4.0
+        inner = 10.0 * xp.sin(xp.pi * y[:, 0]) ** 2
+        inner += xp.sum((y[:, :-1] - 1.0) ** 2 * (1.0 + 10.0 * xp.sin(xp.pi * y[:, 1:]) ** 2), axis=1)
+        inner += (y[:, -1] - 1.0) ** 2
         penalty = xp.sum(_u_penalty(x, 10.0, 100.0, 4.0, xp), axis=1)
         self._out(out, (xp.pi / 30.0) * inner + penalty)
 

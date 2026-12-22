@@ -15,6 +15,12 @@ from core.problem import Problem
 from problems.multi._fronts import non_dominated, uniform_box
 
 
+def _within(y: np.ndarray, low: float, high: float) -> np.ndarray:
+    """Closed interval, with the tolerance of the original source (one epsilon) at the ends."""
+    eps = np.finfo(float).eps
+    return (y > low - eps) & (y < high + eps)
+
+
 def _g0(y: np.ndarray, theta: float) -> np.ndarray:
     _ = theta
     return np.zeros(y.shape[0], dtype=float) + 0.2210
@@ -61,7 +67,7 @@ def _g9(y: np.ndarray, theta: float) -> np.ndarray:
 
 
 def _g10(y: np.ndarray, theta: float) -> np.ndarray:
-    return np.sum(np.sin((4.0 * y - 2.0) * np.pi + theta) ** 3, axis=1) / (2.0 * (y.shape[1] ** 3)) + 0.5
+    return np.sum(np.sin((4.0 * y - 2.0) * np.pi + theta), axis=1) ** 3 / (2.0 * (y.shape[1] ** 3)) + 0.5
 
 
 _G_FUNCS = {
@@ -213,7 +219,7 @@ class _BaseZCAT(Problem):
             return scale * np.concatenate(parts, axis=1)
 
         if self._VARIANT == 17:
-            t = np.all(head <= 0.5, axis=1)
+            t = np.all(_within(head, 0.0, 0.5), axis=1)
             tail = (np.exp(np.mean(1.0 - head, axis=1, keepdims=True)) ** 8 - 1.0) / (np.exp(1.0) ** 8 - 1.0)
             a = np.concatenate([head, tail], axis=1)
             if np.any(t):
@@ -223,7 +229,7 @@ class _BaseZCAT(Problem):
             return scale * a
 
         if self._VARIANT == 18:
-            t = np.all((head <= 0.4) | (head >= 0.6), axis=1)
+            t = np.all(_within(head, 0.0, 0.4), axis=1) | np.all(_within(head, 0.6, 1.0), axis=1)
             tail = np.sum((0.5 - head) ** 5, axis=1, keepdims=True) / (2.0 * (m - 1) * (0.5**5)) + 0.5
             a = np.concatenate([head, tail], axis=1)
             if np.any(t):
@@ -233,8 +239,7 @@ class _BaseZCAT(Problem):
             return scale * a
 
         if self._VARIANT == 19:
-            cond = (y[:, 0] <= 0.2) | ((y[:, 0] >= 0.4) & (y[:, 0] <= 0.6))
-            t = cond | (m == 2)
+            t = self._degenerate_part(y[:, 0]) | (m == 2)
             mean_head = np.mean(head, axis=1, keepdims=True)
             tail = 1.0 - mean_head - np.cos(10.0 * np.pi * mean_head + np.pi / 2.0) / (10.0 * np.pi)
             a = np.concatenate([head, tail], axis=1)
@@ -245,8 +250,7 @@ class _BaseZCAT(Problem):
             return scale * a
 
         if self._VARIANT == 20:
-            cond = ((y[:, 0] >= 0.1) & (y[:, 0] <= 0.4)) | ((y[:, 0] >= 0.6) & (y[:, 0] <= 0.9))
-            t = cond | (m == 2)
+            t = self._degenerate_part(y[:, 0]) | (m == 2)
             tail = np.sum((0.5 - head) ** 5, axis=1, keepdims=True) / (2.0 * (m - 1) * (0.5**5)) + 0.5
             a = np.concatenate([head, tail], axis=1)
             if np.any(t):
@@ -257,6 +261,46 @@ class _BaseZCAT(Problem):
 
         raise RuntimeError(f"Unsupported ZCAT variant: {self._VARIANT}")
 
+    def _position_dimension(self, y: np.ndarray) -> np.ndarray:
+        """Number of variables that define the position of each solution on the front (dimension of the Pareto set).
+
+        It is M - 1, except in ZCAT14-16 (degenerate, 1) and in the degenerate parts of ZCAT19 and ZCAT20 (hybrid).
+        """
+        dims = np.full(y.shape[0], self.n_obj - 1)
+        if self._VARIANT in (14, 15, 16):
+            dims[:] = 1
+        elif self._VARIANT in (19, 20):
+            dims[self._degenerate_part(y[:, 0])] = 1
+        return dims
+
+    def _degenerate_part(self, y1: np.ndarray) -> np.ndarray:
+        if self._VARIANT == 19:
+            return _within(y1, 0.0, 0.2) | _within(y1, 0.4, 0.6)
+        return _within(y1, 0.1, 0.4) | _within(y1, 0.6, 0.9)
+
+    def _optimal_distance(self, y: np.ndarray, m: int) -> np.ndarray:
+        """Value of the variables m, m + 1, ... that puts each solution on the front, given its first m variables."""
+        g_func = _G_FUNCS[self._COMPLICATED_G if self.complicatedPS else "g0"]
+        thetas = 2.0 * np.pi * np.arange(self.n_var - m) / (self.n_var - m)
+        return np.column_stack([g_func(y[:, :m], theta) for theta in thetas])
+
+    def _distance(self, y: np.ndarray, m: int) -> np.ndarray:
+        z = np.abs(y[:, m:] - self._optimal_distance(y, m))
+        z[z < np.finfo(float).eps] = 0.0  # the bias would enlarge a rounding error: 1e-17 ** 0.05 = 0.14
+        w = z ** 0.05 if self.bias else z
+        b = np.zeros((y.shape[0], self.n_obj), dtype=float)
+        for i in range(1, self.n_obj + 1):
+            wi = w[:, i - 1 :: self.n_obj]
+            if wi.shape[1] == 0:
+                wi = w[:, :1]
+            if self.imbalance and i % 2 == 0:  # the odd objectives keep the easy distance function
+                term1 = np.exp(np.max(np.sqrt(np.abs(wi)), axis=1))
+                term2 = np.exp(np.mean(0.5 * (np.cos(9.0 * np.pi * wi) + 1.0), axis=1))
+                b[:, i - 1] = i**2 * 10.0 / (2.0 * np.e - 2.0) * (term1 - term2 - 1.0 + np.e)
+            else:
+                b[:, i - 1] = i**2 * 10.0 * np.mean(wi**2, axis=1)
+        return b
+
     def _evaluate(self, x, out, *args, **kwargs):
         arr = np.asarray(x, dtype=float)
         if arr.ndim == 1:
@@ -264,51 +308,32 @@ class _BaseZCAT(Problem):
         arr = np.clip(arr, self.xl, self.xu)
         y = (arr - self.xl) / (self.xu - self.xl)
 
-        a = self._A(y)
-        base = y[:, : self.n_obj - 1]
-        g_name = self._COMPLICATED_G if self.complicatedPS else "g0"
-        g_func = _G_FUNCS[g_name]
-
-        z = np.zeros_like(y)
-        for j in range(self.n_obj - 1, self.n_var):
-            theta = 2.0 * np.pi * (j - (self.n_obj - 1)) / self.n_var
-            z[:, j] = y[:, j] - g_func(base, theta)
-
-        w = np.abs(z) ** 0.05 if self.bias else np.abs(z)
-
-        b = np.zeros((arr.shape[0], self.n_obj), dtype=float)
-        for i in range(1, self.n_obj + 1):
-            cols = np.arange(self.n_obj + i - 2, self.n_var, self.n_obj, dtype=int)
-            wi = w[:, cols]
-            if wi.shape[1] == 0:
-                wi = np.zeros((arr.shape[0], 1), dtype=float)
-            if self.imbalance:
-                term1 = np.exp(np.max(np.sqrt(np.abs(wi)), axis=1))
-                term2 = np.exp(np.mean(0.5 * (np.cos(9.0 * np.pi * wi) + 1.0), axis=1))
-                b[:, i - 1] = i**2 * 10.0 / (2.0 * np.e - 2.0) * (term1 - term2 - 1.0 + np.e)
-            else:
-                b[:, i - 1] = i**2 * 10.0 * np.mean(wi**2, axis=1)
-
-        out["F"] = a + b
+        f = self._A(y)
+        dims = self._position_dimension(y)
+        for m in np.unique(dims):
+            f[dims == m] += self._distance(y[dims == m], int(m))
+        out["F"] = f
 
     def _calc_pareto_front(self, n_pareto_points=200):
         n = max(20, int(n_pareto_points))
-        head = uniform_box(n, self.n_obj - 1)
+        # The position of ZCAT14-16 depends on one variable: spend all points on it.
+        k = 1 if self._VARIANT in (14, 15, 16) else self.n_obj - 1
+        head = np.linspace(0.0, 1.0, n)[:, None] if k == 1 else uniform_box(n, k)
+        if self._VARIANT in (19, 20) and k > 1:
+            line = np.linspace(0.0, 1.0, n)  # the degenerate parts are curves
+            head = np.vstack([head, np.repeat(line[self._degenerate_part(line)][:, None], k, axis=1)])
         y = np.zeros((head.shape[0], self.n_var), dtype=float)
-        y[:, : self.n_obj - 1] = head
+        y[:, :k] = head
 
-        base = y[:, : self.n_obj - 1]
-        g_name = self._COMPLICATED_G if self.complicatedPS else "g0"
-        g_func = _G_FUNCS[g_name]
-        for j in range(self.n_obj - 1, self.n_var):
-            theta = 2.0 * np.pi * (j - (self.n_obj - 1)) / self.n_var
-            y[:, j] = np.clip(g_func(base, theta), 0.0, 1.0)
-
-        x = self.xl + y * (self.xu - self.xl)
+        dims = self._position_dimension(y)
+        for m in np.unique(dims):
+            rows = dims == m
+            y[rows, m:] = np.clip(self._optimal_distance(y[rows], int(m)), 0.0, 1.0)
         out = {}
-        self._evaluate(x, out)
+        self._evaluate(self.xl + y * (self.xu - self.xl), out)
         f = np.asarray(out["F"], dtype=float)
-        return non_dominated(f)
+        _, first = np.unique(f.round(12), axis=0, return_index=True)
+        return non_dominated(f[np.sort(first)])
 
 
 class ZCAT1(_BaseZCAT):
@@ -353,12 +378,12 @@ class ZCAT8(_BaseZCAT):
 
 class ZCAT9(_BaseZCAT):
     _VARIANT = 9
-    _COMPLICATED_G = "g9"
+    _COMPLICATED_G = "g7"
 
 
 class ZCAT10(_BaseZCAT):
     _VARIANT = 10
-    _COMPLICATED_G = "g7"
+    _COMPLICATED_G = "g9"
 
 
 class ZCAT11(_BaseZCAT):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+from pathlib import Path
 from typing import Any
 from core.problem import Problem
 from problems._catalog import CATALOG
@@ -166,4 +167,27 @@ def get_problem(name: str, *args: Any, **kwargs: Any) -> Problem:
         except Exception:
             pass
 
+    # Files that the user added to the folders of the framework
+    target = _find_in_folders(key)
+    if target is not None:
+        return target(*args, **kwargs)
+
     raise ValueError(f"Unknown problem '{name}'. Ensure problem module exists under problems/.")
+
+
+def _find_in_folders(key: str) -> type[Problem] | None:
+    """The problem class called ``key`` in the modules of ``problems/``, always searched in the same order."""
+    root = Path(__file__).resolve().parent
+    wanted = key.replace("_", "").replace("-", "")
+    for path in sorted(root.rglob("*.py")):
+        relative = path.relative_to(root)
+        if any(part.startswith(("_", ".")) for part in relative.parts) or path.name == "registry.py":
+            continue
+        try:
+            module = importlib.import_module(".".join(("problems", *relative.with_suffix("").parts)))
+        except Exception:  # noqa: BLE001  (a file that does not import cannot hide the others)
+            continue
+        for attr, target in vars(module).items():
+            if attr.lower().replace("_", "").replace("-", "") == wanted and isinstance(target, type) and issubclass(target, Problem):
+                return target
+    return None

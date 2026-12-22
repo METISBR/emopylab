@@ -83,6 +83,20 @@ def _exact_3d_hv_inclusion_exclusion(F: np.ndarray, ref_point: np.ndarray) -> fl
     return float(total_hv)
 
 
+def _exact_hv_if_affordable(F: np.ndarray, ref_point: np.ndarray) -> float | None:
+    """Exact hypervolume for four and five objectives, within the size limits of :func:`metrics.evaluator.hypervolume`."""
+    from metrics.evaluator import HV_EXACT_MAX_POINTS
+    from util.hv import hypervolume as exact_wfg
+    from util.nds.non_dominated_sorting import NonDominatedSorting
+
+    limit = HV_EXACT_MAX_POINTS.get(F.shape[1], 0)
+    points = F[np.all(F <= ref_point, axis=1)]
+    if not limit or not len(points):
+        return None
+    points = points[NonDominatedSorting().do(points, only_non_dominated_front=True)]
+    return float(exact_wfg(points, ref_point)) if len(points) <= limit else None
+
+
 class HV(Indicator):
     """Hypervolume quality indicator with pure NumPy implementation."""
 
@@ -103,7 +117,10 @@ class HV(Indicator):
         elif M == 3:
             return _exact_3d_hv_inclusion_exclusion(F, self.ref_point)
         else:
-            # For M >= 4, use Latin Hypercube Sampling (LHS) Monte Carlo approximation against reference point
+            exact = _exact_hv_if_affordable(F, self.ref_point) if self.method == "auto" else None
+            if exact is not None:
+                return exact
+            # Larger problems: Latin Hypercube Sampling (LHS) Monte Carlo approximation against the reference point
             valid = np.all(F <= self.ref_point, axis=1)
             F_valid = F[valid]
             if F_valid.shape[0] == 0:

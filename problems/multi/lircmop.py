@@ -106,8 +106,8 @@ class LIRCMOP2(_BaseLIRCMOP):
         x_odd = x[:, 2::2]
         x_even = x[:, 1::2]
 
-        g1 = np.sum((x_odd - x[:, [0]]) ** 2, axis=1)
-        g2 = np.sum((x_even - x[:, [0]]) ** 2, axis=1)
+        g1 = np.sum((x_odd - np.sin(0.5 * np.pi * x[:, [0]])) ** 2, axis=1)
+        g2 = np.sum((x_even - np.cos(0.5 * np.pi * x[:, [0]])) ** 2, axis=1)
 
         f1 = x[:, 0] + g1
         f2 = 1.0 - np.sqrt(x[:, 0]) + g2
@@ -133,8 +133,8 @@ class LIRCMOP3(_BaseLIRCMOP):
         x_odd = x[:, 2::2]
         x_even = x[:, 1::2]
 
-        g1 = np.sum((x_odd - x[:, [0]]) ** 2, axis=1)
-        g2 = np.sum((x_even - x[:, [0]]) ** 2, axis=1)
+        g1 = np.sum((x_odd - np.sin(0.5 * np.pi * x[:, [0]])) ** 2, axis=1)
+        g2 = np.sum((x_even - np.cos(0.5 * np.pi * x[:, [0]])) ** 2, axis=1)
 
         f1 = x[:, 0] + g1
         f2 = 1.0 - x[:, 0] ** 2 + g2
@@ -161,8 +161,8 @@ class LIRCMOP4(_BaseLIRCMOP):
         x_odd = x[:, 2::2]
         x_even = x[:, 1::2]
 
-        g1 = np.sum((x_odd - x[:, [0]]) ** 2, axis=1)
-        g2 = np.sum((x_even - x[:, [0]]) ** 2, axis=1)
+        g1 = np.sum((x_odd - np.sin(0.5 * np.pi * x[:, [0]])) ** 2, axis=1)
+        g2 = np.sum((x_even - np.cos(0.5 * np.pi * x[:, [0]])) ** 2, axis=1)
 
         f1 = x[:, 0] + g1
         f2 = 1.0 - np.sqrt(x[:, 0]) + g2

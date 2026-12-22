@@ -35,22 +35,7 @@ If you utilize **EmoPyLab** in your scientific research, algorithms, or benchmar
 ## Changelog & Release Notes
 
 ### [v1.0.10] — 2026-12-22
-Scientific corrections to the catalog, a faster workspace, and light and dark themes.
-
-> **Comparability**: reference fronts changed for MaF1–5, MaF7–15, WFG1–9, LSMOP, GLSMOP, ZCAT ($M > 3$), CF, MW, DAS-CMOP
-> and other families. IGD, IGD+, $\Delta_p$ and HV recorded with earlier releases for them must be recomputed from the saved
-> fronts. DTLZ and ZDT are unchanged. Run times now exclude the start-up of the engine.
-
-* **Reference fronts**: deterministic, and they reach the extreme points of the true front, which the normalization of HV depends on.
-* **Problems**: objectives and domains follow the published definitions in LSCM, ZXH_CF, SMOP3, SMOP7, CF9, DOC and others; new inverted, HYL, SCMOP and constrained single-objective families.
-* **Metrics**: corrected `DeltaP_MLX`, `HV_Torch`, `R2` and the mean, worst-case and per-task indicators.
-* **Algorithms**: a run returns its answer wherever the budget ends; NSGA-III-EHVI rewritten from its definition; new C-TAEA, SPEA2, CMOPSO, DNSGA-II, r-NSGA-II, CMOEA-ACRT and twelve single-objective solvers (ABC, CSO, DE, DOA, FEP, GA, GWO, KMA, MGO, PSO, SA, WOA).
-* **Accelerators**: TC-MaOEA, AdaW, DEA-GNG, RVEA-iGNG and CMOEA-CD no longer fail when MLX or PyTorch (MPS) is the active backend.
-* **Workspace**: light (default) and dark themes, shorter start-up, results saved in the background, one worker pool per campaign, and convergence curves plotted against the recorded function evaluations.
-* **CLI**: `emopylab run` returns a non-zero exit code when a run fails.
-* **Packaging**: the installed package includes the data sets of the real-world problems.
-* **Manual**: `EmoPyLab_Manual_METISBr.pdf` rewritten for this version; every example in it was executed.
-* **Repository**: it holds the framework only; benchmark scripts and their outputs are no longer included.
+Internal optimization adjustments. Recalculate the indicators obtained with earlier releases before comparing them.
 
 
 ### [v1.0.9] — 2026-12-11
@@ -147,7 +132,7 @@ Empirical research in Multi- and Many-Objective Optimization ($M \ge 2$) has his
 * **Columnar Structure-of-Arrays (SoA):** Problem evaluation, variation and the analytical kernels work on contiguous tensors ($X \in \mathbb{R}^{N \times D}$, $F \in \mathbb{R}^{N \times M}$, $G \in \mathbb{R}^{N \times K}$) that are handed to an accelerator backend without conversion; the generational loop that orchestrates them is interpreted Python.
 * **Hardware Acceleration with Transparent Fallback:** Native execution on NVIDIA CUDA, AMD ROCm, Apple Silicon Metal (JAX/MLX), and vectorized CPU SIMD (AVX-512).
 * **High-Throughput Many-Objective Sorting:** Efficient Non-dominated Sorting with Binary Search (ENS-BS, $\mathcal{O}(M N \log F)$ comparisons on average, compiled kernel) and a GPU Boolean-matrix dominance kernel for large populations.
-* **Scalable Metric Evaluation:** Tensor indicators (IGD+, GD+, Spacing), exact hypervolume up to $M \le 5$ and Sobol quasi-Monte Carlo hypervolume (Fast-MC) from $M \ge 6$.
+* **Scalable Metric Evaluation:** Tensor indicators (IGD, IGD+, GD, $\Delta_p$, Spacing), exact hypervolume up to $M \le 5$ (for $M = 4$ and $5$, up to 400 and 100 non-dominated points) and Sobol quasi-Monte Carlo hypervolume (Fast-MC) otherwise.
 * **Dual Modality:** Decoupled headless CLI for supercomputing clusters (Slurm/HPC) and a modern, memory-safe Desktop Workstation (PySide6 / Qt6).
 * **Integrated Decision Support (MCDM):** In-situ compromise selection (TOPSIS, PROMETHEE II, Compromise Programming, VIKOR, weighted sum) with decision-space back-mapping and SHA-256 sealed records.
 
@@ -188,9 +173,9 @@ Empirical research in Multi- and Many-Objective Optimization ($M \ge 2$) has his
  │                   ▼                                               ▼                     │
  │   ┌───────────────────────────────┐               ┌───────────────────────────────┐     │
  │   │   HEADLESS CLI / HPC RUNNER   │               │   DESKTOP WORKSTATION (GUI)   │     │
- │   │   • Parallel multi-seed `vmap`│               │   • Asynchronous QThreadPool  │     │
+ │   │   • Parallel multi-seed runs  │               │   • Background execution      │     │
  │   │   • Slurm batch integration   │               │   • Ring Buffer (Zero-Leak)   │     │
- │   │   • Automated LaTeX synthesis │               │   • Glassmorphic HUD Tooltips │     │
+ │   │   • Automated LaTeX synthesis │               │   • 2D and 3D Pareto charts   │     │
  │   │   • SHA-256 sidecar archives  │               │   • MCDM Decision Studio      │     │
  │   └───────────────────────────────┘               └───────────────────────────────┘     │
  └─────────────────────────────────────────────────────────────────────────────────────────┘
@@ -212,7 +197,8 @@ The figures below are the ones reported in Table 3 of the manuscript. Timings de
 | $M = 6$ | 2,242.91 ms | 8.37 ms | 0.29% | 53.41 ms | 0.06% |
 | $M = 8$ | not run (exponential in $M$) | 5.02 ms | -- | 18.04 ms | -- |
 
-The dispatcher of the platform uses the exact algorithm up to $M \le 5$ and Fast-MC from $M \ge 6$.
+The dispatcher of the platform uses the exact algorithm up to $M \le 5$ (for $M = 4$ and $M = 5$, up to 400 and 100
+non-dominated points) and Fast-MC otherwise.
 
 ### 2. IGD+ on a tensor backend ($N = 1000$, Apple Silicon MLX)
 
@@ -343,19 +329,14 @@ Launch the desktop visual analytics environment via any of the standard entry po
 # Launch using the primary launcher:
 python EmoPyLab.py
 
-# Or alternative convenience launcher:
-python emopylabgui.py
-
-# Or via registered CLI command:
+# Or via the registered command, after the installation:
 emopylab-gui
 ```
 
 ### Desktop UI/UX Features:
-* **Asynchronous Execution:** Solvers run in dedicated background threads (`QThreadPool`), preserving a responsive 60 FPS interface.
-* **Ring Buffer Telemetry:** Streaming data is buffered in circular queues with fixed bounds, ensuring memory usage stays strictly below 150 MB RAM even during multi-day campaigns.
-* **Unified Hardware-Accelerated Visualizer (Plotly WebGL):** GPU-accelerated 2D Pareto, 3D orbital manifolds ($M = 3$), and Many-Objective Parallel Coordinates ($M > 3$) rendered at 60 FPS with fluid 360° rotation, trackpad/mouse pan and zoom, hover inspections, and direct click-to-select for MCDM decision support.
-* **Glassmorphic HUD Tooltips:** Hovering over Pareto scatter plots reveals real-time objective vectors $f(x^*)$, constraint violations $CV$, and MCDM scores.
-* **Hardware Acceleration Badge:** Real-time visual indicator (`⚡ JAX Vectorized`, `🍏 Apple MLX`, or `🖥️ CPU Core Engine`).
+* **Asynchronous Execution:** Solvers run in a background thread or, with several workers, in separate processes, so the interface stays responsive.
+* **Ring Buffer Telemetry:** Streaming data is buffered in circular queues with fixed bounds, so the memory taken by the telemetry does not grow with the length of the run.
+* **Unified Hardware-Accelerated Visualizer (Plotly WebGL):** GPU-accelerated 2D Pareto, 3D orbital manifolds ($M = 3$), and Many-Objective Parallel Coordinates ($M > 3$) with 360° rotation, trackpad/mouse pan and zoom, the objective values of the point under the pointer, and click-to-select for MCDM decision support.
 
 ---
 
@@ -370,7 +351,7 @@ from core.mcdm.decision import select_compromise_solution
 decision = select_compromise_solution(
     front=result.F,
     method="topsis",
-    weights_text="0.5, 0.25, 0.25",
+    weights_text="0.6, 0.4",
 )
 
 print(f"Selected Solution Index: {decision['index']}")

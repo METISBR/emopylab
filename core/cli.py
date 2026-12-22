@@ -303,6 +303,7 @@ def _worker_task(task_payload: dict[str, Any]) -> dict[str, Any]:
             "max_evals": int(max_evals) if max_evals else None,
             "stopping_criterion": "n_eval" if max_evals else "n_gen",
             "backend": backend,
+            **({"algo_params": task_payload["custom_algo_params"]} if task_payload.get("custom_algo_params") else {}),
         },
         manifest_sha256=task_payload.get("manifest_sha256"),
     )
@@ -402,11 +403,13 @@ def execute_benchmark(
         "seed_mode": seed_mode,
         "n_var": n_var,
         "n_obj": objective_list[0] if len(objective_list) == 1 else None,
-        "n_workers": effective_workers,
+        "n_workers": n_workers,  # as requested: the number started depends on the machine and is kept outside the digest
         "threads_per_worker": 1,
         "backend": backend,
         "backend_label": backend,
+        **({"algo_params": algo_params} if algo_params else {}),
     })
+    manifest["workers_started"] = effective_workers
     with open(manifest_path / manifest_name, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
 
