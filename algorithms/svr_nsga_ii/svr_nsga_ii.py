@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from algorithms.community_utils.base import LoopAlgorithm, cons, crowding, decs, ga, nd_sort, objs, tournament
+from algorithms.community_utils.base import cons, crowding, decs, ga, LoopAlgorithm, merge_unique, nd_sort, objs, tournament
 from algorithms.kl_nsga_ii.kl_nsga_ii import changed
 from core.population import Population
 from util.svm import SVR
@@ -68,6 +68,10 @@ class SVRNSGAII(LoopAlgorithm):
                 dec[i, z] = _forecast(data, up[z], lo[z])
         return self.evaluate(dec)
 
+    def finish(self):
+        if self.all_pop is not None:
+            self.pop = merge_unique(self.all_pop, self.pop)
+
     def step(self):
         N, rng = self.N, self.rng
         if changed(self, self.pop):
@@ -79,5 +83,3 @@ class SVRNSGAII(LoopAlgorithm):
         mate = tournament(2, N, self.front, -self.crowd, rng=rng)
         off = self.evaluate(ga(self.problem, decs(self.pop[mate]), rng=rng))
         self.pop, self.front, self.crowd = _selection(Population.merge(self.pop, off), N)
-        if self.FE >= self.max_FE and self.all_pop is not None:
-            self.pop = Population.merge(self.all_pop, self.pop)

@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, Optional
+
 import numpy as np
+
+from metrics._distances import distance_minima as _distance_minima
+from metrics._distances import spacing_minima as _spacing_minima
 
 
 class Indicator:
@@ -133,7 +138,7 @@ class IGD(Indicator):
             return float("nan")
         F = np.atleast_2d(np.asarray(F, dtype=float))
         # Euclidean distance from each point in PF to nearest in F
-        dists = np.min(np.sqrt(np.sum((self.pf[:, None, :] - F[None, :, :]) ** 2, axis=2)), axis=1)
+        _, dists = _distance_minima(F, self.pf)
         return float(np.mean(dists))
 
 
@@ -149,8 +154,7 @@ class IGDPlus(Indicator):
             return float("nan")
         F = np.atleast_2d(np.asarray(F, dtype=float))
         # Modified distance: max(F - PF, 0)
-        diff = np.maximum(F[None, :, :] - self.pf[:, None, :], 0.0)
-        dists = np.min(np.sqrt(np.sum(diff ** 2, axis=2)), axis=1)
+        _, dists = _distance_minima(F, self.pf, positive_p=2.0)
         return float(np.mean(dists))
 
 
@@ -165,7 +169,9 @@ class GD(Indicator):
         if F is None or len(F) == 0:
             return float("nan")
         F = np.atleast_2d(np.asarray(F, dtype=float))
-        dists = np.min(np.sqrt(np.sum((F[:, None, :] - self.pf[None, :, :]) ** 2, axis=2)), axis=1)
+        dists, _ = _distance_minima(F, self.pf)
+        if not len(self.pf):
+            raise ValueError("zero-size array to reduction operation minimum which has no identity")
         return float(np.mean(dists))
 
 
@@ -181,8 +187,9 @@ class GDPlus(Indicator):
             return float("nan")
         F = np.atleast_2d(np.asarray(F, dtype=float))
         # Modified distance of every solution to the reference set: max(F - PF, 0), averaged over the solutions
-        diff = np.maximum(F[:, None, :] - self.pf[None, :, :], 0.0)
-        dists = np.min(np.sqrt(np.sum(diff ** 2, axis=2)), axis=1)
+        dists, _ = _distance_minima(F, self.pf, positive_p=2.0)
+        if not len(self.pf):
+            raise ValueError("zero-size array to reduction operation minimum which has no identity")
         return float(np.mean(dists))
 
 
@@ -199,9 +206,7 @@ class Spacing(Indicator):
         if F.shape[0] < 2:
             return 0.0
         # Manhattan distance to nearest neighbor
-        dists = np.sum(np.abs(F[:, None, :] - F[None, :, :]), axis=2)
-        np.fill_diagonal(dists, np.inf)
-        d_min = np.min(dists, axis=1)
+        d_min = _spacing_minima(F)
         d_mean = float(np.mean(d_min))
         return float(np.sqrt(np.mean((d_min - d_mean) ** 2)))
 

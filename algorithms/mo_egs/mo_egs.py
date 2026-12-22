@@ -47,6 +47,9 @@ class MOEGS(LoopAlgorithm):
         self.thao = 0.1
         self.pop = self.archive
 
+    def finish(self):
+        self.pop = self.archive
+
     def step(self):
         N, r, D, M, rng = self.N, self.r, self.D, self.M, self.rng
         pop = self.own

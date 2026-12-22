@@ -232,7 +232,7 @@ class SOP_F14(_BaseSimpleSOP):
     def _evaluate(self, x, out, *args, **kwargs):
         xp, x = self._prepare(x)
         a = np.tile(np.arange(-32.0, 33.0, 16.0), (5, 1))
-        a = np.vstack([a.T.reshape(1, -1), a.reshape(1, -1)])
+        a = np.vstack([a.reshape(1, -1), a.T.reshape(1, -1)])
         a = xp.asarray(a, dtype=float)  # shape (2,25)
         idx = xp.arange(1.0, 26.0, dtype=float)
         diff = x[:, :, xp.newaxis] - a[xp.newaxis, :, :]

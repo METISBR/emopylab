@@ -12,12 +12,15 @@ from typing import Any
 
 import numpy as np
 from PySide6.QtCore import QObject, QUrl, Signal, Slot
+from PySide6.QtGui import QColor
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from PySide6.QtWidgets import QWidget
 
 import plotly.graph_objects as go
 import plotly.offline
+
+from styles import AppStyles
 
 _CACHED_HTML_PATH: Path | None = None
 
@@ -140,6 +143,7 @@ class PlotlyWidget(QWebEngineView):
         super().__init__(parent)
         self._is_ready = False
         self._pending_figure: str | None = None
+        self._pending_empty: tuple[str, str, str] | None = None
 
         # Setup WebChannel
         self._bridge = PlotlyBridge(self)
@@ -154,15 +158,25 @@ class PlotlyWidget(QWebEngineView):
         self.loadFinished.connect(self._on_load_finished)
         self.setUrl(QUrl.fromLocalFile(str(html_path)))
 
+    def _paint_page(self, color: str | None) -> None:
+        """Color the page itself, which is white until the chart is drawn: a flash in the dark theme."""
+        background = QColor(str(color))
+        if background.isValid():
+            self.page().setBackgroundColor(background)
+
     def _on_load_finished(self, ok: bool) -> None:
         self._is_ready = ok
         if ok and self._pending_figure is not None:
             fig_json = self._pending_figure
             self._pending_figure = None
             self._execute_update(fig_json)
+        elif ok and self._pending_empty is not None:
+            self.set_empty(*self._pending_empty)
+        self._pending_empty = None
 
     def set_figure(self, fig: go.Figure) -> None:
         """Render or update a Plotly Figure via WebGL (hardware accelerated)."""
+        self._paint_page(fig.layout.paper_bgcolor)
         fig_json = fig.to_json()
 
         if not self._is_ready:
@@ -176,7 +190,10 @@ class PlotlyWidget(QWebEngineView):
 
     def set_empty(self, message: str, bg_color: str = "#1E293B", text_color: str = "#94A3B8") -> None:
         """Show an empty placeholder message."""
+        self._paint_page(bg_color)
         if not self._is_ready:
+            self._pending_figure = None
+            self._pending_empty = (message, bg_color, text_color)
             return
         self.page().runJavaScript(
             f"set_empty_message({json.dumps(message)}, {json.dumps(bg_color)}, {json.dumps(text_color)});"
@@ -184,6 +201,16 @@ class PlotlyWidget(QWebEngineView):
 
 
 # --- High-level figure builders ---
+
+EVALUATIONS_AXIS_TITLE = "Function evaluations (FE)"
+#: Used when a stored run does not say at which evaluation each metric value was measured.
+CHECKPOINT_AXIS_TITLE = "Checkpoint"
+
+def _brand_colorscale() -> list[list[Any]]:
+    """Middle of the brand ramp: its ends would vanish on a light or on a dark background."""
+    steps = AppStyles.colors.brand_scale[3:9]
+    return [[i / (len(steps) - 1), color] for i, color in enumerate(steps)]
+
 
 def make_convergence_figure(
     algo_name: str,
@@ -194,12 +221,14 @@ def make_convergence_figure(
     history: np.ndarray,
     bg_color: str = "#1E293B",
     text_color: str = "#F8FAFC",
-    line_color: str = "#38BDF8",
+    line_color: str = AppStyles.colors.primary,
     grid_color: str = "#334155",
 ) -> go.Figure:
     fig = go.Figure()
     valid_mask = np.isfinite(history)
-    x_clean = x_history[valid_mask] if len(x_history) == len(history) else np.arange(1, np.sum(valid_mask) + 1)
+    evaluations_known = len(x_history) == len(history)
+    x_axis = x_history if evaluations_known else np.arange(1, len(history) + 1)
+    x_clean = x_axis[valid_mask]
     y_clean = history[valid_mask]
 
     fig.add_trace(go.Scattergl(
@@ -213,7 +242,7 @@ def make_convergence_figure(
 
     fig.update_layout(
         title=dict(text=f"Convergence - {metric_name} - {algo_name} - {run_label} | {run_timestamp}", font=dict(size=12, color=text_color)),
-        xaxis=dict(title="Function evaluations (FE)", color=text_color, gridcolor=grid_color, zerolinecolor=grid_color),
+        xaxis=dict(title=EVALUATIONS_AXIS_TITLE if evaluations_known else CHECKPOINT_AXIS_TITLE, color=text_color, gridcolor=grid_color, zerolinecolor=grid_color),
         yaxis=dict(title=metric_name or "Metric", color=text_color, gridcolor=grid_color, zerolinecolor=grid_color),
         paper_bgcolor=bg_color,
         plot_bgcolor=bg_color,
@@ -230,8 +259,9 @@ def make_multi_convergence_figure(
     title_suffix: str = "",
     bg_color: str = "#1E293B",
     text_color: str = "#F8FAFC",
-    palette: tuple[str, ...] = ("#38BDF8", "#F43F5E", "#10B981", "#F59E0B", "#8B5CF6"),
+    palette: tuple[str, ...] = AppStyles.colors.chart_series,
     grid_color: str = "#334155",
+    x_title: str = EVALUATIONS_AXIS_TITLE,
 ) -> go.Figure:
     fig = go.Figure()
     for idx, item in enumerate(series_data):
@@ -244,13 +274,14 @@ def make_multi_convergence_figure(
             y=y_vals,
             mode="lines",
             name=algo,
-            line=dict(color=color, width=2),
+            # Past the last color the palette restarts with another dash, so two algorithms never look the same.
+            line=dict(color=color, width=2, dash=("solid", "dash", "dot", "dashdot")[idx // len(palette) % 4]),
         ))
 
     title_text = f"Convergence - {metric_name}" + (f" - {title_suffix}" if title_suffix else "")
     fig.update_layout(
         title=dict(text=title_text, font=dict(size=12, color=text_color)),
-        xaxis=dict(title="Function Evaluations (FE)", color=text_color, gridcolor=grid_color, zerolinecolor=grid_color),
+        xaxis=dict(title=x_title, color=text_color, gridcolor=grid_color, zerolinecolor=grid_color),
         yaxis=dict(title=metric_name, color=text_color, gridcolor=grid_color, zerolinecolor=grid_color),
         paper_bgcolor=bg_color,
         plot_bgcolor=bg_color,
@@ -272,7 +303,7 @@ def make_pareto_figure(
     bg_color: str = "#1E293B",
     surface_color: str = "#0F172A",
     text_color: str = "#F8FAFC",
-    primary_color: str = "#38BDF8",
+    primary_color: str = AppStyles.colors.primary,
     pf_color: str = "#94A3B8",
     grid_color: str = "#334155",
 ) -> go.Figure:
@@ -298,7 +329,7 @@ def make_pareto_figure(
             x=front[:, 0], y=front[:, 1],
             mode="markers",
             name=point_label,
-            marker=dict(color=primary_color, size=7, line=dict(color="#0284C7", width=1)),
+            marker=dict(color=primary_color, size=7, line=dict(color=AppStyles.colors.primary, width=1)),
             hovertemplate=f"{axis_labels[0]}: %{{x:.4f}}<br>{axis_labels[1]}: %{{y:.4f}}<extra></extra>"
         ))
 
@@ -308,7 +339,7 @@ def make_pareto_figure(
                 x=[selected_point[0]], y=[selected_point[1]],
                 mode="markers",
                 name="MCDM selected",
-                marker=dict(color="#DC2626", size=14, symbol="star", line=dict(color="#7F1D1D", width=1.5)),
+                marker=dict(color=AppStyles.colors.chart_highlight, size=14, symbol="star", line=dict(color=text_color, width=1.5)),
                 hovertemplate="<b>Selected Point</b><br>f1: %{x:.4f}<br>f2: %{y:.4f}<extra></extra>"
             ))
 
@@ -345,7 +376,7 @@ def make_pareto_figure(
             x=front[:, 0], y=front[:, 1], z=front[:, 2],
             mode="markers",
             name=point_label,
-            marker=dict(color=primary_color, size=4.5, opacity=0.85, line=dict(color="#0284C7", width=0.5)),
+            marker=dict(color=primary_color, size=4.5, opacity=0.85, line=dict(color=AppStyles.colors.primary, width=0.5)),
             hovertemplate=f"{axis_labels[0]}: %{{x:.4f}}<br>{axis_labels[1]}: %{{y:.4f}}<br>{axis_labels[2]}: %{{z:.4f}}<extra></extra>"
         ))
 
@@ -355,7 +386,7 @@ def make_pareto_figure(
                 x=[selected_point[0]], y=[selected_point[1]], z=[selected_point[2]],
                 mode="markers",
                 name="MCDM selected",
-                marker=dict(color="#DC2626", size=10, symbol="diamond", line=dict(color="#7F1D1D", width=1.5)),
+                marker=dict(color=AppStyles.colors.chart_highlight, size=10, symbol="diamond", line=dict(color=text_color, width=1.5)),
                 hovertemplate="<b>Selected Point</b><br>f1: %{x:.4f}<br>f2: %{y:.4f}<br>f3: %{z:.4f}<extra></extra>"
             ))
 
@@ -391,7 +422,7 @@ def make_pareto_figure(
             dims.append(dict(range=[col_min, col_max], label=label, values=col_vals))
 
         fig.add_trace(go.Parcoords(
-            line=dict(color=front[:, 0], colorscale="Viridis", showscale=True),
+            line=dict(color=front[:, 0], colorscale=_brand_colorscale(), showscale=True),
             dimensions=dims
         ))
         fig.update_layout(

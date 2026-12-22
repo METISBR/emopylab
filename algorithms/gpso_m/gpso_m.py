@@ -65,6 +65,9 @@ class GPSOM(LoopAlgorithm):
         out[rep] = sw[rep]
         return out
 
+    def finish(self):
+        self.pop = Population.create(self.gbest)          # a step moves N sub-swarms and is rarely complete
+
     def step(self):
         rng = self.rng
         for i in range(self.N):

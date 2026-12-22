@@ -45,7 +45,7 @@ class ScientificEmptyState(QWidget):
 
         # 1. Icon Container
         self.icon_label = QLabel(self)
-        icon = get_icon("analytics", color="#F59E0B")
+        icon = get_icon("analytics", color=AppStyles.PRIMARY)
         if icon and not icon.isNull():
             self.icon_label.setPixmap(icon.pixmap(56, 56))
         self.icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -54,7 +54,7 @@ class ScientificEmptyState(QWidget):
         # 2. Title
         self.title_label = QLabel(title, self)
         self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.title_label.setStyleSheet("font-size: 18px; font-weight: 700; color: #F8FAFC;")
+        self.title_label.setStyleSheet(f"font-size: 18px; font-weight: 700; color: {AppStyles.TEXT_PRIMARY};")
         layout.addWidget(self.title_label)
 
         # 3. Description
@@ -62,34 +62,18 @@ class ScientificEmptyState(QWidget):
         self.desc_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.desc_label.setWordWrap(True)
         self.desc_label.setMaximumWidth(520)
-        self.desc_label.setStyleSheet("font-size: 13px; color: #94A3B8; line-height: 1.4;")
+        self.desc_label.setStyleSheet(f"font-size: 13px; color: {AppStyles.TEXT_MUTED}; line-height: 1.4;")
         layout.addWidget(self.desc_label)
 
         # 4. Action Button
         if action_text and action_callback:
             self.action_btn = QPushButton(action_text, self)
-            btn_icon = get_icon("play", color="#FFFFFF")
+            btn_icon = get_icon("play", color=AppStyles.TEXT_ON_PRIMARY)
             if btn_icon:
                 self.action_btn.setIcon(btn_icon)
             self.action_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             self.action_btn.setFixedHeight(34)
-            self.action_btn.setStyleSheet("""
-                QPushButton {
-                    background-color: #B45309;
-                    color: #FFFFFF;
-                    font-weight: 600;
-                    font-size: 13px;
-                    border-radius: 7px;
-                    padding: 0 18px;
-                    border: none;
-                }
-                QPushButton:hover {
-                    background-color: #D97706;
-                }
-                QPushButton:pressed {
-                    background-color: #92400E;
-                }
-            """)
+            self.action_btn.setStyleSheet(AppStyles.primary_button_style())
             self.action_btn.clicked.connect(action_callback)
 
             btn_layout = QHBoxLayout()

@@ -12,6 +12,7 @@ IEEE Transactions on Cybernetics, 2017, 47(1): 52-66.
 
 import numpy as np
 from core.problem import Problem
+from problems.multi._fronts import uniform_sphere
 from util.nds.non_dominated_sorting import NonDominatedSorting
 
 
@@ -226,9 +227,7 @@ class BT9(_BaseBT):
         super().__init__(n_var=int(n_var), n_obj=3, xl=0.0, xu=1.0, vtype=float, **kwargs)
 
     def _calc_pareto_front(self, n_pareto_points=100):
-        w = np.random.default_rng(1).random((max(1, int(n_pareto_points)), 3))
-        w = w / np.linalg.norm(w, axis=1, keepdims=True)
-        return w
+        return uniform_sphere(n_pareto_points, 3)
 
     def _evaluate(self, x, out, *args, **kwargs):
         x = self._clip(x)

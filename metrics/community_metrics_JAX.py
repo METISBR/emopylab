@@ -373,17 +373,17 @@ def _metric_Spread_JAX(front, context):
 
 
 def _metric_Task1_HV_JAX(front, context):
-    optimum = _cpu._get_reference_front(context)
+    optimum = _cpu._task_metric_optimum(context, 1)
     if optimum is None:
         return float("nan")
     pop_obj = _cpu._subset_task_population(context, task_id=1)
     if pop_obj.size == 0:
-        return 0.0
+        return float("nan")  # no solution of this task, as in the CPU version
     return _cpu._community_hv(pop_obj, optimum, context)
 
 
 def _metric_Task1_IGD_JAX(front, context):
-    optimum = _cpu._get_reference_front(context)
+    optimum = _cpu._task_metric_optimum(context, 1)
     if optimum is None:
         return float("nan")
     pop_obj = _cpu._subset_task_population(context, task_id=1)
@@ -398,17 +398,17 @@ def _metric_Task1_Min_value_JAX(front, context):
 
 
 def _metric_Task2_HV_JAX(front, context):
-    optimum = _cpu._get_reference_front(context)
+    optimum = _cpu._task_metric_optimum(context, 2)
     if optimum is None:
         return float("nan")
     pop_obj = _cpu._subset_task_population(context, task_id=2)
     if pop_obj.size == 0:
-        return 0.0
+        return float("nan")  # no solution of this task, as in the CPU version
     return _cpu._community_hv(pop_obj, optimum, context)
 
 
 def _metric_Task2_IGD_JAX(front, context):
-    optimum = _cpu._get_reference_front(context)
+    optimum = _cpu._task_metric_optimum(context, 2)
     if optimum is None:
         return float("nan")
     pop_obj = _cpu._subset_task_population(context, task_id=2)

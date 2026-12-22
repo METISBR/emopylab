@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import math
-from pathlib import Path
 from typing import Any
 
 import numpy as np
 from core.problem import Problem
+from problems.single._data import benchmark_path
 
 try:
     import jax.numpy as jnp
@@ -51,19 +51,10 @@ def _clip_x(x: Any, xl: Any, xu: Any, xp):
     return xp.clip(arr, xp.asarray(xl, dtype=float), xp.asarray(xu, dtype=float))
 
 
-def _problems_matlab_community_root() -> Path:
-    here = Path(__file__).resolve()
-    problems_root = here.parents[1]
-    for cand in problems_root.iterdir():
-        if cand.is_dir() and (cand / "Single-objective optimization").exists():
-            return cand
-    raise RuntimeError("Could not locate MATLAB community problems folder.")
-
-
 def _cec2008_data() -> np.ndarray:
     if sio is None:
         raise RuntimeError(f"scipy.io is required for CEC2008 problems: {_SCIPY_IO_IMPORT_ERROR}")
-    path = _problems_matlab_community_root() / "Single-objective optimization" / "CEC 2008" / "CEC2008.mat"
+    path = benchmark_path("CEC 2008/CEC2008.mat")
     data = sio.loadmat(str(path), squeeze_me=True)["Data"]
     return np.asarray(data, dtype=object).reshape(-1)
 

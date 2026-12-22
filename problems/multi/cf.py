@@ -12,6 +12,7 @@ session and competition. University of Essex, Working Report CES-487, 2009.
 
 import numpy as np
 from core.problem import Problem
+from problems.multi import _fronts
 
 
 class _BaseCF(Problem):
@@ -22,27 +23,8 @@ class _BaseCF(Problem):
         return np.clip(x, self.xl, self.xu)
 
     def _calc_pareto_front(self, n_pareto_points: int = 300):
-        # Practical PF approximations in objective space.
-        # For constrained variants, this intentionally ignores feasibility filtering for
-        # some families to avoid NaN in PF-based metrics when no exact PF generator exists.
-        n = max(32, int(n_pareto_points))
         idx = _cf_index_from_name(self.__class__.__name__)
-        if idx is None:
-            return None
-
-        if int(getattr(self, "n_obj", 2)) == 3:
-            return _cf_sphere_pf(n)
-
-        x = np.linspace(0.0, 1.0, n, dtype=float)
-        if idx in {1, 4, 5}:
-            return np.column_stack([x, 1.0 - x])
-        if idx == 2:
-            return np.column_stack([x, 1.0 - np.sqrt(x)])
-        if idx == 3:
-            return np.column_stack([x, 1.0 - x**2])
-        if idx in {6, 7}:
-            return np.column_stack([x, (1.0 - x) ** 2])
-        return None
+        return None if idx is None else _fronts.cf(idx, max(32, int(n_pareto_points)))
 
 
 def _cf_index_from_name(name: str) -> int | None:
@@ -53,14 +35,6 @@ def _cf_index_from_name(name: str) -> int | None:
     except Exception:  # noqa: BLE001
         return None
     return None
-
-
-def _cf_sphere_pf(n: int) -> np.ndarray:
-    rng = np.random.default_rng(1)
-    r = rng.random((max(2, int(n)), 3))
-    nrm = np.linalg.norm(r, axis=1, keepdims=True)
-    nrm[nrm == 0.0] = 1.0
-    return r / nrm
 
 
 class CF1(_BaseCF):
@@ -291,8 +265,9 @@ class CF8(_BaseCF):
         f3 = np.sin(0.5 * x[:, 0] * np.pi) + 2 * np.mean(y[:, j3] ** 2, axis=1)
 
         num = f1**2 + f2**2
-        den = np.maximum(1e-32, 1 - f3**2)
-        g = 1 - num / den + 4 * np.abs(np.sin(2 * np.pi * (num / den + 1)))
+        cross = f1**2 - f2**2
+        den = 1 - f3**2
+        g = 1 - num / den + 4 * np.abs(np.sin(2 * np.pi * (cross / den + 1)))
 
         out["F"] = np.column_stack([f1, f2, f3])
         out["G"] = g[:, None]
@@ -320,8 +295,9 @@ class CF9(_BaseCF):
         f3 = np.sin(0.5 * x[:, 0] * np.pi) + 2 * np.mean(y[:, j3] ** 2, axis=1)
 
         num = f1**2 + f2**2
-        den = np.maximum(1e-32, 1 - f3**2)
-        g = 1 - num / den + 3 * np.sin(2 * np.pi * (num / den + 1))
+        den = 1 - f3**2
+        cross = f1**2 - f2**2
+        g = 1 - num / den + 3 * np.sin(2 * np.pi * (cross / den + 1))
 
         out["F"] = np.column_stack([f1, f2, f3])
         out["G"] = g[:, None]
@@ -349,8 +325,9 @@ class CF10(_BaseCF):
         f3 = np.sin(0.5 * x[:, 0] * np.pi) + 2 * np.mean(4 * y[:, j3] ** 2 - np.cos(8 * np.pi * y[:, j3]) + 1, axis=1)
 
         num = f1**2 + f2**2
-        den = np.maximum(1e-32, 1 - f3**2)
-        g = 1 - num / den + np.sin(2 * np.pi * (num / den + 1))
+        cross = f1**2 - f2**2
+        den = 1 - f3**2
+        g = 1 - num / den + np.sin(2 * np.pi * (cross / den + 1))
 
         out["F"] = np.column_stack([f1, f2, f3])
         out["G"] = g[:, None]

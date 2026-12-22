@@ -249,8 +249,7 @@ class EMOSKT(LoopAlgorithm):
             OD = TD.copy()
             OD[:, np.where(self.encoding[: self.maxD] == 4)[0]] = 1
             if len(OD):
-                sol = np.hstack([OD * OM, np.full((len(OD), 1), i + 1.0)])
-                pops[i] = self.evaluate(sol)
+                pops[i] = self.evaluate(self._solution(OD[:, :D], OM[:, :D], i))
             offs[i] = (OD, OM)
             # survival of the transferred solutions among the task's non-dominated set
             pool = Population.merge(tp, pops[i]) if pops[i] is not None else tp

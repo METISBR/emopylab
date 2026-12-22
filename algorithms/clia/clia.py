@@ -359,6 +359,10 @@ class CLIA(LoopAlgorithm):
         self.pop = infills
         self._set_optimum()
 
+    def finish(self):
+        if self.crowd_flag:
+            self.pop = self._crowding_pick(self._update_archive(self.A, self.P, self.Z, np.inf), self.N, "precise")
+
     def step(self):
         rng, N = self.rng, self.N
         C = cons(self.P)
@@ -368,7 +372,4 @@ class CLIA(LoopAlgorithm):
         self.A = self._update_archive(self.A, merged, self.Z, self.max_arc)
         self.P, ica, icn = self._cascade(merged, self.Z, N, self.FE < self.max_FE)
         self.Z = self._incremental(self.Z, ica, icn, self.A)
-        if self.FE >= self.max_FE and self.crowd_flag:
-            self.pop = self._crowding_pick(self._update_archive(self.A, self.P, self.Z, np.inf), N, "precise")
-        else:
-            self.pop = self.P
+        self.pop = self.P

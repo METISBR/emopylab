@@ -52,7 +52,7 @@ class MOEADVA(LoopAlgorithm):
         elif nd > 1:
             X[:, diver] = _good_lattice_point(N, nd)
         X[:, conver] = rng.random((N, int(conver.sum())))
-        pop = self.evaluate(X * (up - lo) + lo)
+        pop = self.pop = self.evaluate(X * (up - lo) + lo)       # improved below, in place, by the interaction analysis
         inter = np.eye(D, dtype=bool)
         for i in range(D - 1):
             for j in range(i + 1, D):

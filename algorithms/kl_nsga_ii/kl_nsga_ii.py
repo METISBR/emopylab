@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from algorithms.community_utils.base import LoopAlgorithm, cons, crowding, decs, ga, nd_sort, objs, tournament
+from algorithms.community_utils.base import cons, crowding, decs, ga, LoopAlgorithm, merge_unique, nd_sort, objs, tournament
 from core.population import Population
 
 ALGORITHM_FLAGS = {'KLNSGAII': {'binary', 'constrained', 'dynamic', 'integer', 'label', 'multi', 'permutation', 'real'}}
@@ -89,6 +89,10 @@ class KLNSGAII(LoopAlgorithm):
             out[int(a)] = ind
         return nsga2_selection(out, len(out))
 
+    def finish(self):
+        if self.all_pop:
+            self.pop = merge_unique(*self.all_pop, self.pop)
+
     def step(self):
         N, rng = self.N, self.rng
         if changed(self, self.pop):
@@ -111,5 +115,3 @@ class KLNSGAII(LoopAlgorithm):
         if self.j <= len(self.source):
             self.source[self.j - 1] = self.pop
         self.tau += 1
-        if self.FE >= self.max_FE and self.all_pop:
-            self.pop = Population.merge(*self.all_pop, self.pop)

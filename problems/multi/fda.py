@@ -12,6 +12,7 @@ IEEE Transactions on Evolutionary Computation, 2004, 8(5): 425-442.
 
 import numpy as np
 from core.problem import Problem
+from problems.multi._fronts import uniform_sphere
 
 
 class _BaseFDA(Problem):
@@ -128,7 +129,7 @@ class FDA4(_BaseFDA):
         super().__init__(n_var=n, n_obj=m, taut=taut, nt=nt, n_pop=n_pop, xl=0.0, xu=1.0, **kwargs)
 
     def _calc_pareto_front(self, n_pareto_points=100):
-        r = np.random.default_rng(1).random((max(1, int(n_pareto_points)), self.n_obj))
+        r = uniform_sphere(n_pareto_points, self.n_obj)
         return r / np.maximum(np.linalg.norm(r, axis=1, keepdims=True), 1e-30)
 
     def _evaluate(self, x, out, *args, **kwargs):
@@ -151,8 +152,7 @@ class FDA5(_BaseFDA):
     def _calc_pareto_front(self, n_pareto_points=100):
         t = self._time()
         g0 = np.abs(np.sin(0.5 * np.pi * t))
-        r = np.random.default_rng(1).random((max(1, int(n_pareto_points)), self.n_obj))
-        r = r / np.maximum(np.linalg.norm(r, axis=1, keepdims=True), 1e-30)
+        r = uniform_sphere(n_pareto_points, self.n_obj)
         return r * (1.0 + g0)
 
     def _evaluate(self, x, out, *args, **kwargs):

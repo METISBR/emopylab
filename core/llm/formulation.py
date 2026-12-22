@@ -8,7 +8,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, cast
-from core.llm.local_llm import LocalLLMClient
+from core.llm.local_llm import LocalLLMClient, active_local_model_label, active_local_model_name
 
 
 class LLMFormulationService:
@@ -18,7 +18,16 @@ class LLMFormulationService:
     LOCAL_PROVIDER = "local_smollm"
     DEFAULT_PROVIDER = LOCAL_PROVIDER
 
-    DEFAULT_LOCAL_MODEL = "SmolLM2-360M-Instruct-Q4_K_M.gguf"
+    @classmethod
+    def local_model_name(cls) -> str:
+        """Return the model filename discovered in ``models/`` at run time."""
+        return active_local_model_name()
+
+    @classmethod
+    def local_model_label(cls) -> str:
+        """Return the runtime model label, or the explicit absence message."""
+        return active_local_model_label()
+
     METRIC_MODE_CANONICAL_WRAPPER = "canonical_wrapper"
     METRIC_MODE_GITHUB_CONVERTED = "github_converted"
 
@@ -1143,7 +1152,7 @@ class LLMFormulationService:
             )
         payload = dict(payload)
         payload["mode"] = "local_smollm_spec_first"
-        payload["model"] = cls.DEFAULT_LOCAL_MODEL
+        payload["model"] = cls.local_model_name()
         return cast(
             dict[str, Any],
             cls._apply_request_intent_flags_to_spec_report(
@@ -1406,7 +1415,7 @@ class LLMFormulationService:
                 "kind": "llm_stream",
                 "phase": "generation",
                 "event": "stage_start",
-                "message": f"Generating {artifact_type} code via local model ({cls.DEFAULT_LOCAL_MODEL}).",
+                "message": f"Generating {artifact_type} code via local model ({cls.local_model_label()}).",
             },
         )
         payload = None
@@ -1448,9 +1457,9 @@ class LLMFormulationService:
                 "cpu_code": cpu_code,
                 "jax_code": jax_code,
                 "provider": cls.LOCAL_PROVIDER,
-                "model": cls.DEFAULT_LOCAL_MODEL,
+                "model": cls.local_model_name(),
                 "_api_raw_text": json.dumps(payload, ensure_ascii=False),
-                "_api_call_debug": {"provider": cls.LOCAL_PROVIDER, "model": cls.DEFAULT_LOCAL_MODEL},
+                "_api_call_debug": {"provider": cls.LOCAL_PROVIDER, "model": cls.local_model_name()},
             }
 
         # Fallback to deterministic template bundle on local LLM absence or invalid return
@@ -1462,7 +1471,7 @@ class LLMFormulationService:
             n_obj=n_obj_default,
         )
         template_bundle["provider"] = cls.LOCAL_PROVIDER
-        template_bundle["model"] = cls.DEFAULT_LOCAL_MODEL
+        template_bundle["model"] = cls.local_model_name()
         return template_bundle
 
     @classmethod
@@ -2307,8 +2316,7 @@ class LLMFormulationService:
         out_path.write_text(str(code), encoding="utf-8")
         return out_path
 
-# Module-level aliases so callers can do:
-#   from core.llm.formulation import DEFAULT_LOCAL_MODEL, LOCAL_PROVIDER
-DEFAULT_LOCAL_MODEL: str = LLMFormulationService.DEFAULT_LOCAL_MODEL
+# Module-level alias so callers can do:
+#   from core.llm.formulation import LOCAL_PROVIDER
 LOCAL_PROVIDER: str = LLMFormulationService.LOCAL_PROVIDER
 DEFAULT_PROVIDER: str = LLMFormulationService.DEFAULT_PROVIDER

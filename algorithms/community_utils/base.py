@@ -453,6 +453,7 @@ class LoopAlgorithm(Algorithm):
     def _infill(self):
         return None  # solutions are created and evaluated inside step()
 
+    _finished = False
     PER_STEP_OPTIMUM = True   # steady-state algorithms (one offspring per step) set this to False
 
     def not_terminated(self, pop) -> bool:
@@ -472,6 +473,9 @@ class LoopAlgorithm(Algorithm):
             self._set_optimum()
 
     def _finalize(self):
+        if self.is_initialized and not self._finished:
+            self._finished = True
+            self.finish()
         self._set_optimum()
 
     def _set_optimum(self) -> None:
@@ -481,8 +485,22 @@ class LoopAlgorithm(Algorithm):
     def start(self) -> None:  # pragma: no cover - optional hook
         pass
 
+    def finish(self) -> None:
+        """Hook: turn what the run collected into its answer (``self.pop``).
+
+        Called once, however the run ends. Do not test ``self.FE >= self.max_FE`` inside :meth:`step` for this: the
+        budget may end in the middle of a step, or the run may be limited by generations or time. The budget is
+        already spent here, so new solutions must not be evaluated."""
+
     def step(self) -> None:  # pragma: no cover - must be provided
         raise NotImplementedError
+
+
+def merge_unique(*pops) -> Population:
+    """Merge populations, keeping a solution that belongs to several of them only once."""
+    pop = Population.merge(*pops)
+    seen: set = set()
+    return pop[[i for i, ind in enumerate(pop) if not (id(ind) in seen or seen.add(id(ind)))]]
 
 
 def gde3_selection(pop, off, N) -> Population:

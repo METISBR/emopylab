@@ -12,6 +12,7 @@ problem toolkit. Evolutionary Computation, 2020, 28(3): 339-378.
 
 import numpy as np
 from core.problem import Problem
+from problems.multi import _fronts
 
 
 def _dascmop_index_from_name(name: str) -> int | None:
@@ -22,26 +23,6 @@ def _dascmop_index_from_name(name: str) -> int | None:
         return int(text[len("DASCMOP") :])
     except Exception:  # noqa: BLE001
         return None
-
-
-def _simplex_pf(n: int, m: int) -> np.ndarray:
-    n = max(32, int(n))
-    m = max(2, int(m))
-    if m == 2:
-        x = np.linspace(0.0, 1.0, n, dtype=float)
-        return np.column_stack([x, 1.0 - x])
-    rng = np.random.default_rng(1)
-    w = rng.random((n, m))
-    den = np.sum(w, axis=1, keepdims=True)
-    den[den == 0.0] = 1.0
-    return w / den
-
-
-def _sphere_pf(n: int, m: int) -> np.ndarray:
-    r = np.clip(_simplex_pf(n, m), 0.0, None)
-    nrm = np.linalg.norm(r, axis=1, keepdims=True)
-    nrm[nrm == 0.0] = 1.0
-    return r / nrm
 
 
 class DASCMOP(Problem):
@@ -58,7 +39,8 @@ class DASCMOP(Problem):
         self.eta, self.zeta, self.gamma = [float(v) for v in difficulty_factors]
 
     def g1(self, X):
-        contrib = (X[:, self.n_obj - 1 :] - np.sin(0.5 * np.pi * X[:, 0:1])) ** 2
+        # DASCMOP1-3 sum the squared shift over every decision variable (X(:,1:end) in the reference).
+        contrib = (X - np.sin(0.5 * np.pi * X[:, 0:1])) ** 2
         return contrib.sum(axis=1)[:, None]
 
     def g2(self, X):
@@ -67,34 +49,15 @@ class DASCMOP(Problem):
         return (self.n_var - self.n_obj + 1) + contrib.sum(axis=1)[:, None]
 
     def g3(self, X):
-        j = np.arange(self.n_obj - 1, self.n_var) + 1
-        contrib = (X[:, self.n_obj - 1 :] - np.cos(0.25 * j / self.n_var * np.pi * (X[:, 0:1] + X[:, 1:2]))) ** 2
+        # DASCMOP9 applies one scalar shift to every trailing variable (temp = D - M + 1).
+        temp = self.n_var - self.n_obj + 1
+        shift = np.cos(0.25 * np.pi * temp * (X[:, 0:1] + X[:, 1:2]) / self.n_var)
+        contrib = (X[:, self.n_obj - 1 :] - shift) ** 2
         return contrib.sum(axis=1)[:, None]
 
-    def _calc_pareto_front(self, n_pareto_points: int = 300):
-        # Objective-space PF approximation. Constraints are intentionally ignored here
-        # to keep PF-based metrics usable (avoid NaN) when exact feasible PF generation
-        # is not implemented.
-        n = max(64, int(n_pareto_points))
+    def _calc_pareto_front(self, n_pareto_points: int = 1000):
         idx = _dascmop_index_from_name(self.__class__.__name__)
-        if idx is None:
-            return None
-
-        if int(self.n_obj) == 3:
-            if idx == 7:
-                return _simplex_pf(n, 3)
-            if idx in {8, 9}:
-                return _sphere_pf(n, 3)
-            return None
-
-        x = np.linspace(0.0, 1.0, n, dtype=float)
-        if idx in {1, 4}:
-            return np.column_stack([x, 1.0 - x**2])
-        if idx in {2, 5}:
-            return np.column_stack([x, 1.0 - np.sqrt(x)])
-        if idx in {3, 6}:
-            return np.column_stack([x, 1.0 - np.sqrt(x) + 0.5 * np.abs(np.sin(5.0 * np.pi * x))])
-        return None
+        return None if idx is None else _fronts.dascmop(idx, max(300, int(n_pareto_points)), self)
 
 
 class DASCMOP1(DASCMOP):
@@ -117,7 +80,7 @@ class DASCMOP1(DASCMOP):
         c = np.zeros((X.shape[0], 2 + p_k.shape[1]))
         c[:, 0] = np.sin(a * np.pi * X[:, 0]) - b
         if self.zeta == 1.0:
-            c[:, 1:2] = 1e-4 - np.abs(e - g)
+            c[:, 1:2] = np.abs(e - g) - 1e-4
         else:
             c[:, 1:2] = (e - g) * (g - d)
 
@@ -221,7 +184,7 @@ class DASCMOP7(DASCMOP):
         c[:, 0] = np.sin(a * np.pi * X[:, 0]) - b
         c[:, 1] = np.cos(a * np.pi * X[:, 1]) - b
         if self.zeta == 1.0:
-            c[:, 2:3] = 1e-4 - np.abs(e - g)
+            c[:, 2:3] = np.abs(e - g) - 1e-4
         else:
             c[:, 2:3] = (e - g) * (g - d)
 

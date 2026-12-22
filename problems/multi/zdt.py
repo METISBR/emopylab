@@ -95,21 +95,12 @@ class ZDT3(_BaseZDT):
         out["F"] = _to_numpy(xp.column_stack([f1, f2]))
 
     def _calc_pareto_front(self, n_pareto_points: int = 200):
-        regions = [
-            (0.0, 0.0830015349),
-            (0.1822287800, 0.2577623634),
-            (0.4093136748, 0.4538821041),
-            (0.6183967944, 0.6525117038),
-            (0.8233317983, 0.8518328654),
-        ]
-        n_total = int(max(10, n_pareto_points))
-        per = max(2, n_total // len(regions))
-        parts = []
-        for lo, hi in regions:
-            x = np.linspace(lo, hi, per)
-            y = 1.0 - np.sqrt(x) - x * np.sin(10.0 * np.pi * x)
-            parts.append(np.column_stack([x, y]))
-        return np.vstack(parts)
+        # With strictly increasing f1, each new record low in f2 is nondominated.
+        x = np.linspace(0, 1, max(2, int(n_pareto_points)))
+        y = 1 - np.sqrt(x) - x*np.sin(10*np.pi*x)
+        keep = np.r_[True, y[1:] < np.minimum.accumulate(y[:-1])]
+        return np.column_stack((x[keep], y[keep]))
+
 
 class ZDT4(_BaseZDT):
     """Ref: Zitzler, Deb, and Thiele, 2000."""
@@ -180,9 +171,8 @@ class ZDT5(_BaseZDT):
         out["F"] = _to_numpy(xp.column_stack([f1, f2]))
 
     def _calc_pareto_front(self, n_pareto_points: int = 200):
-        n_points = int(max(2, n_pareto_points))
         blocks = 1 + (self.n_var - 30) // 5
-        f1 = np.linspace(1.0, 31.0, n_points)
+        f1 = np.arange(1, 32, dtype=float)
         f2 = (blocks - 1) / f1
         return np.column_stack([f1, f2])
 
@@ -205,7 +195,7 @@ class ZDT6(_BaseZDT):
         out["F"] = _to_numpy(xp.column_stack([f1, f2]))
 
     def _calc_pareto_front(self, n_pareto_points: int = 200):
-        x = np.linspace(0.2807753191, 1.0, int(max(2, n_pareto_points)))
+        x = np.linspace(0.280775, 1.0, int(max(2, n_pareto_points)))
         return np.column_stack([x, 1.0 - x**2])
 
 

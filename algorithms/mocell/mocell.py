@@ -146,9 +146,11 @@ class MOCell(Algorithm):
         pop = self.pop.copy()
         offspring = infills
 
-        vio_p = _cv_values(pop)
+        # The last generation may be cut short by the evaluation budget: offspring i belongs to cell i.
+        n_off = len(offspring)
+        vio_p = _cv_values(pop)[:n_off]
         vio_o = _cv_values(offspring)
-        Fp = np.asarray(pop.get("F"), dtype=float)
+        Fp = np.asarray(pop.get("F"), dtype=float)[:n_off]
         Fo = np.asarray(offspring.get("F"), dtype=float)
 
         replace = (vio_o < vio_p) | ((vio_o == vio_p) & np.any(Fp > Fo, axis=1))

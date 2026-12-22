@@ -12,33 +12,7 @@ Swarm and Evolutionary Computation, 2023, 81: 101350.
 
 import numpy as np
 from core.problem import Problem
-
-
-def _uniform_box(n: int, dim: int) -> np.ndarray:
-    n = max(2, int(n))
-    dim = max(1, int(dim))
-    if dim == 1:
-        return np.linspace(0.0, 1.0, n)[:, None]
-    if dim == 2:
-        s = int(np.ceil(np.sqrt(n)))
-        x = np.linspace(0.0, 1.0, s)
-        xx, yy = np.meshgrid(x, x)
-        return np.column_stack([xx.ravel(), yy.ravel()])
-    rng = np.random.default_rng(1)
-    return rng.random((n, dim))
-
-
-def _nondominated_mask(f: np.ndarray) -> np.ndarray:
-    n = f.shape[0]
-    keep = np.ones(n, dtype=bool)
-    for i in range(n):
-        if not keep[i]:
-            continue
-        dom = np.all(f <= f[i], axis=1) & np.any(f < f[i], axis=1)
-        dom[i] = False
-        if np.any(dom):
-            keep[i] = False
-    return keep
+from problems.multi._fronts import non_dominated, uniform_box
 
 
 def _g0(y: np.ndarray, theta: float) -> np.ndarray:
@@ -319,7 +293,7 @@ class _BaseZCAT(Problem):
 
     def _calc_pareto_front(self, n_pareto_points=200):
         n = max(20, int(n_pareto_points))
-        head = _uniform_box(n, self.n_obj - 1)
+        head = uniform_box(n, self.n_obj - 1)
         y = np.zeros((head.shape[0], self.n_var), dtype=float)
         y[:, : self.n_obj - 1] = head
 
@@ -334,8 +308,7 @@ class _BaseZCAT(Problem):
         out = {}
         self._evaluate(x, out)
         f = np.asarray(out["F"], dtype=float)
-        mask = _nondominated_mask(f)
-        return f[mask]
+        return non_dominated(f)
 
 
 class ZCAT1(_BaseZCAT):

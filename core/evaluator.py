@@ -4,7 +4,8 @@ Standalone implementation of Evaluator and VoidEvaluator (EmoPyLab 2026).
 
 from __future__ import annotations
 
-from typing import Any, Callable, List, Optional, Union
+from typing import Any, Callable, List, Optional, Union, cast, overload
+from typing_extensions import Literal
 import numpy as np
 
 from core.individual import Individual
@@ -49,7 +50,7 @@ class Evaluator:
         else:
             self._fe0 = int(self._problem.n_fe) - int(value)
 
-    def _bind(self, problem: Any) -> None:
+    def _bind(self, problem: Problem) -> None:
         if not hasattr(problem, "n_fe"):
             problem.n_fe = 0
         if self._problem is not problem:
@@ -74,33 +75,35 @@ class Evaluator:
         is_individual = isinstance(pop, Individual)
 
         if is_individual:
-            pop = Population.create(pop)
+            population = Population.create(pop)
+        else:
+            population = pop
 
         if skip_already_evaluated:
             I = [
                 i
-                for i, ind in enumerate(pop)
+                for i, ind in enumerate(population)
                 if not all([e in ind.evaluated for e in evaluate_values_of])
             ]
         else:
-            I = list(range(len(pop)))
+            I = list(range(len(population)))
 
         self._bind(problem)
         fe_before = int(problem.n_fe)
         if len(I) > 0:
-            self._eval(problem, pop[I], evaluate_values_of, **kwargs)
+            self._eval(problem, cast(Population, population[np.asarray(I)]), evaluate_values_of, **kwargs)
 
         if not count_evals:
             # Evaluations requested as "free" (e.g. re-evaluation for reporting) are excluded from the budget.
             self._fe0 += int(problem.n_fe) - fe_before
 
         if self.callback:
-            self.callback(pop)
+            self.callback(population)
 
         if is_individual:
-            return pop[0]
+            return population[0]
         else:
-            return pop
+            return population
 
     def _eval(
         self,
@@ -118,7 +121,7 @@ class Evaluator:
             if val is not None:
                 pop.set(key, val)
 
-        pop.apply(lambda ind: ind.evaluated.update(out.keys()))
+        pop.apply(lambda ind: ind.evaluated.update(out.keys()) if ind.evaluated is not None else None)
 
 
 class VoidEvaluator(Evaluator):
@@ -128,10 +131,41 @@ class VoidEvaluator(Evaluator):
         super().__init__(**kwargs)
         self.value = value
 
-    def eval(self, problem: Problem, pop: Population, **kwargs: Any) -> Population:
+    @overload
+    def eval(
+        self,
+        problem: Problem,
+        pop: Population,
+        skip_already_evaluated: Optional[bool] = None,
+        evaluate_values_of: Optional[List[str]] = None,
+        count_evals: bool = True,
+        **kwargs: Any,
+    ) -> Population: ...
+
+    @overload
+    def eval(
+        self,
+        problem: Problem,
+        pop: Individual,
+        skip_already_evaluated: Optional[bool] = None,
+        evaluate_values_of: Optional[List[str]] = None,
+        count_evals: bool = True,
+        **kwargs: Any,
+    ) -> Individual: ...
+
+    def eval(
+        self,
+        problem: Problem,
+        pop: Union[Population, Individual],
+        skip_already_evaluated: Optional[bool] = None,
+        evaluate_values_of: Optional[List[str]] = None,
+        count_evals: bool = True,
+        **kwargs: Any,
+    ) -> Union[Population, Individual]:
         val = self.value
         if val is not None:
-            for individual in pop:
+            population = Population.create(pop)
+            for individual in population:
                 if len(individual.evaluated) == 0:
                     individual.F = np.full(problem.n_obj, val)
                     individual.G = (

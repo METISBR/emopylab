@@ -216,8 +216,8 @@ class _SDCBase(Problem):
         if self.n_obj == 3:
             return quarter_sphere_points_3d(n)
 
-        deformed_shape1 = {3, 11, 14}
-        deformed_shape2 = {4, 10, 12, 13}
+        deformed_shape1 = {3, 5, 9, 11, 14}
+        deformed_shape2 = {4, 6, 10, 12, 13}
         if self.problem_index in deformed_shape1:
             return _deformed_sdc_pf(n, self.Shape_problem, self.b, need_nd_filter=False)
         if self.problem_index in deformed_shape2:

@@ -38,7 +38,7 @@ class GlassmorphismTooltip(QWidget):
 
         self.label = QLabel(self)
         self.label.setTextFormat(Qt.TextFormat.RichText)
-        self.label.setStyleSheet("color: #F8FAFC; background: transparent;")
+        self.label.setStyleSheet(f"color: {AppStyles.TEXT_PRIMARY}; background: transparent;")
         layout.addWidget(self.label)
 
         # Drop shadow for elevation depth
@@ -64,16 +64,16 @@ class GlassmorphismTooltip(QWidget):
         self._cv = cv
 
         # Build Rich Text HTML
-        lines = [f"<b style='color: #F59E0B; font-size: 13px;'>{title}</b>"]
+        lines = [f"<b style='color: {AppStyles.PRIMARY}; font-size: 13px;'>{title}</b>"]
         if rank is not None:
-            lines.append(f"<span style='color: #94A3B8;'>Front Rank:</span> <b>{rank}</b>")
+            lines.append(f"<span style='color: {AppStyles.TEXT_MUTED};'>Front Rank:</span> <b>{rank}</b>")
         if score is not None:
-            lines.append(f"<span style='color: #10B981;'>MCDM Score:</span> <b>{score:.4f}</b>")
+            lines.append(f"<span style='color: {AppStyles.SUCCESS};'>MCDM Score:</span> <b>{score:.4f}</b>")
         if cv is not None and cv > 0:
-            lines.append(f"<span style='color: #EF4444;'>Constraint Violation:</span> <b>{cv:.4e}</b>")
+            lines.append(f"<span style='color: {AppStyles.ERROR};'>Constraint Violation:</span> <b>{cv:.4e}</b>")
 
         obj_str = ", ".join([f"f<sub>{i+1}</sub>={v:.4f}" for i, v in enumerate(self._objectives[:6])])
-        lines.append(f"<div style='margin-top: 4px; font-family: monospace; color: #E2E8F0;'>{obj_str}</div>")
+        lines.append(f"<div style='margin-top: 4px; font-family: monospace; color: {AppStyles.TEXT_SECONDARY};'>{obj_str}</div>")
 
         self.label.setText("<br>".join(lines))
         self.adjustSize()
@@ -91,5 +91,7 @@ class GlassmorphismTooltip(QWidget):
         painter.fillPath(path, bg_brush)
 
         # Translucent border highlight
-        border_pen = QPen(QColor(245, 158, 11, 140), 1.0)
+        border_color = QColor(AppStyles.PRIMARY)
+        border_color.setAlpha(140)
+        border_pen = QPen(border_color, 1.0)
         painter.strokePath(path, border_pen)

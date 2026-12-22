@@ -12,18 +12,7 @@ IEEE Transactions on Evolutionary Computation, 2021, 25(3): 405-418.
 
 import numpy as np
 from core.problem import Problem
-
-
-def _uniform_simplex(n: int, m: int, seed: int = 1) -> np.ndarray:
-    n = max(2, int(n))
-    m = max(2, int(m))
-    if m == 2:
-        x = np.linspace(0.0, 1.0, n)
-        return np.column_stack([x, 1.0 - x])
-    rng = np.random.default_rng(seed)
-    w = rng.random((n, m))
-    w /= np.maximum(np.sum(w, axis=1, keepdims=True), 1e-30)
-    return w
+from problems.multi._fronts import uniform_simplex as _uniform_simplex
 
 
 def _pf_type_456(n: int, m: int) -> np.ndarray:

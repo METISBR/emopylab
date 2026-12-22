@@ -38,22 +38,38 @@ class UCB1OperatorBandit:
                  arm_names: Tuple[str, ...] = ("llm_sbx", "llm_de", "llm_perturb", "acor_mixture"),
                  c: float = 0.5,
                  window_size: int = 20,
-                 decay: float = 0.95):
+                 decay: float = 0.95,
+                 gate_ratio: float = 0.8):
         self.arm_names = list(arm_names)
         self.n_arms = len(self.arm_names)
         self.c = float(c)  # exploration constant
         self.window_size = max(1, int(window_size))
         self.decay = float(decay)
+        gate_ratio = float(gate_ratio)
+        if not (0.0 < gate_ratio <= 1.0):
+            raise ValueError("gate_ratio must be in (0, 1]")
+        self.gate_ratio = gate_ratio
 
         self.window: Deque[Tuple[str, float]] = deque(maxlen=self.window_size)
         self.total_pulls = 0
         self._arm_pulls: Dict[str, int] = {arm: 0 for arm in self.arm_names}
+        # Lifetime decay-weighted reward statistics, used to score an arm that has
+        # left the window without granting it a free exploration bonus.
+        self._arm_decay_sum: Dict[str, float] = {arm: 0.0 for arm in self.arm_names}
+        self._arm_weight_sum: Dict[str, float] = {arm: 0.0 for arm in self.arm_names}
         self.last_arm: Optional[str] = None
 
     @property
     def arms(self) -> List[str]:
         """Alias for ``arm_names``."""
         return self.arm_names
+
+    def mean_lifetime(self, arm: str) -> float:
+        """Decay-weighted mean reward over the arm's whole life (0.0 if unpulled)."""
+        weight = self._arm_weight_sum.get(arm, 0.0)
+        if weight <= 0.0:
+            return 0.0
+        return self._arm_decay_sum.get(arm, 0.0) / weight
 
     def _window_stats(self) -> Tuple[int, Dict[str, int], Dict[str, float]]:
         """Compute windowed pull counts and decay-weighted mean rewards."""
@@ -98,9 +114,12 @@ class UCB1OperatorBandit:
                 bonus = self.c * math.sqrt(2.0 * log_total / win_counts[arm])
                 scores[arm] = means[arm] + bonus
             elif self._arm_pulls.get(arm, 0) > 0 and win_total > 0:
-                # Completed initial warm-up earlier, aged out of window: give floored UCB score
-                # without triggering mandatory cyclic re-warmup sweeps.
-                scores[arm] = self.c * math.sqrt(2.0 * log_total)
+                # Aged out of the window: score with the lifetime UCB form
+                # (Prop. 5). The bonus is non-increasing in the pull count, so
+                # leaving the window never *raises* an arm's score, and no arm
+                # can win on staleness alone.
+                n_life = max(1, self._arm_pulls.get(arm, 0))
+                scores[arm] = self.mean_lifetime(arm) + self.c * math.sqrt(2.0 * log_total / n_life)
         return scores
 
     def is_competitive(self,
@@ -146,7 +165,7 @@ class UCB1OperatorBandit:
         # Compare the preference and break argmax ties using the same score snapshot.
         best_score = max(scores.values())
         if llm_preference is not None and llm_preference in scores:
-            if scores[llm_preference] >= 0.8 * best_score:
+            if scores[llm_preference] >= self.gate_ratio * best_score:
                 self.last_arm = llm_preference
                 return llm_preference
         best_arms = [arm for arm, s in scores.items() if math.isclose(s, best_score)]
@@ -166,6 +185,8 @@ class UCB1OperatorBandit:
         if not math.isfinite(value) or value < 0.0 or value > 1.0:
             raise ValueError(f"reward for {arm!r} must be a finite value in [0, 1]")
         self.window.append((arm, value))
+        self._arm_decay_sum[arm] = self._arm_decay_sum.get(arm, 0.0) * self.decay + value
+        self._arm_weight_sum[arm] = self._arm_weight_sum.get(arm, 0.0) * self.decay + 1.0
         self._arm_pulls[arm] = self._arm_pulls.get(arm, 0) + 1
         self.total_pulls += 1
 
@@ -180,8 +201,38 @@ class UCB1OperatorBandit:
         return {
             "total_pulls": self.total_pulls,
             "window_pulls": win_total,
+            "lifetime_pulls": dict(self._arm_pulls),
             "counts": win_counts,
             "recent_mean_rewards": rounded_means,
             "ucb_scores": scores,
             "last_arm": self.last_arm,
         }
+
+    # -- regime mechanisms (H2): the portfolio is a decision variable ---------
+    def disable(self, arm: str) -> bool:
+        """Remove ``arm`` from the selectable portfolio, keeping its history.
+
+        The lifetime counters, decay sums and weight sums are keyed by arm name and are
+        left untouched, so a later ``enable`` resumes with the evidence the arm earned
+        before leaving the portfolio.  Returns ``False`` when the arm is unknown or
+        already disabled, or when disabling would leave the portfolio empty.
+        """
+        arm = str(arm)
+        if arm not in self.arm_names or len(self.arm_names) <= 1:
+            return False
+        self.arm_names = [a for a in self.arm_names if a != arm]
+        self.n_arms = len(self.arm_names)
+        return True
+
+    def enable(self, arm: str) -> bool:
+        """Return ``arm`` to the selectable portfolio, preserving lifetime pulls."""
+        arm = str(arm)
+        if arm in self.arm_names or arm not in self._arm_pulls:
+            return False
+        self.arm_names = sorted([*self.arm_names, arm])
+        self.n_arms = len(self.arm_names)
+        return True
+
+    def is_enabled(self, arm: str) -> bool:
+        """Whether ``arm`` is currently selectable."""
+        return str(arm) in self.arm_names

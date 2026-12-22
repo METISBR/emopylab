@@ -32,7 +32,6 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from core.engine.runner import run_single_optimization
 from core.execution.provenance import build_campaign_manifest, build_run_sidecar, verify_directory
 from core.execution.reproducibility import (
     SEED_MODE_FIXED,
@@ -42,7 +41,7 @@ from core.execution.reproducibility import (
     generate_experiment_manifest,
     plan_run_seeds,
 )
-from core.execution.threads import plan_worker_count, single_threaded_workers, worker_initializer
+from core.execution.threads import plan_worker_count, single_threaded_workers, warm_up_engine, worker_initializer
 from version import __version__
 
 #: ``--backend`` values and the tensor backend each one asks for (``None`` = automatic discovery).
@@ -57,6 +56,19 @@ BACKEND_ALIASES: dict[str, str | None] = {
     "jax": "jax",
     "cupy": "cupy",
 }
+
+
+def __getattr__(name: str) -> Any:
+    """Keep the historical runner import available without loading it on startup."""
+    if name == "run_single_optimization":
+        from core.engine.runner import run_single_optimization
+
+        return run_single_optimization
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | {"run_single_optimization"})
 
 
 def _csv_list(text: str) -> list[str]:
@@ -161,12 +173,11 @@ def parse_args(args: list[str] | None = None) -> argparse.Namespace:
 
 def list_catalog(category: str) -> None:
     if category == "algorithms":
-        from core.registry.taxonomy import SHARED_UTILITY_ENTRIES, catalog_counts, list_algorithm_entries
+        from core.registry.taxonomy import SHARED_UTILITY_ENTRIES, count_adaptations, list_algorithm_entries
 
         algos = list_algorithm_entries(ROOT_DIR)
-        counts = catalog_counts(ROOT_DIR)
-        print(f"EmoPyLab Algorithm Catalog ({len(algos)} entries, {counts['platemo_adaptations']} of them "
-              f"adaptations of algorithms distributed with PlatEMO):")
+        print(f"EmoPyLab Algorithm Catalog ({len(algos)} entries, {count_adaptations(algos)} of them "
+              f"algorithms published by the scientific community):")
         for i, a in enumerate(algos, 1):
             note = "  (shared utility package)" if a in SHARED_UTILITY_ENTRIES else ""
             print(f"  [{i:03d}] {a}{note}")
@@ -219,6 +230,9 @@ def _run_tag(task: dict[str, Any]) -> str:
 
 def _worker_task(task_payload: dict[str, Any]) -> dict[str, Any]:
     """Independent worker task: one optimization run, its artifacts and its sealed sidecar."""
+    # Resolve the lazy export here so callers can still override the CLI runner.
+    run_single_optimization = sys.modules[__name__].run_single_optimization
+
     algo = task_payload["algo"]
     problem = task_payload["problem"]
     pop_size = task_payload["pop_size"]
@@ -233,6 +247,7 @@ def _worker_task(task_payload: dict[str, Any]) -> dict[str, Any]:
 
     backend = _activate_backend(task_payload.get("backend", "auto"))
     termination = ("n_eval", int(max_evals)) if max_evals else None
+    warm_up_engine()  # loading the engine is not part of the run time
     t0 = time.perf_counter()
     opt_res = run_single_optimization(
         algorithm_name=algo,
@@ -509,7 +524,7 @@ def main(args_list: list[str] | None = None) -> int:
         return 0
 
     if args.command == "run":
-        execute_campaign(
+        sidecars = execute_campaign(
             algo=args.algo,
             problem=args.problem,
             n_runs=args.n_runs,
@@ -524,7 +539,7 @@ def main(args_list: list[str] | None = None) -> int:
             max_evals=args.max_evals,
             backend=args.backend,
         )
-        return 0
+        return 0 if len(sidecars) == args.n_runs else 1
 
     if args.command == "benchmark":
         outcome = execute_benchmark(

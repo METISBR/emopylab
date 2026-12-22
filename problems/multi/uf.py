@@ -12,6 +12,7 @@ session and competition. University of Essex, Working Report CES-487, 2009.
 
 import numpy as np
 from core.problem import Problem
+from problems.multi import _fronts
 
 
 class _BaseUF(Problem):
@@ -25,7 +26,7 @@ class _BaseUF(Problem):
 
     def _calc_pareto_front(self, n_pareto_points: int = 300):
         n = max(32, int(n_pareto_points))
-        idx = int(getattr(self, "_IDX", 1))
+        idx = int("".join(filter(str.isdigit, type(self).__name__.split("_")[0])))  # UF4, UF4_JAX -> 4
 
         if int(getattr(self, "n_obj", 2)) == 3:
             if idx in {8, 10}:
@@ -34,28 +35,11 @@ class _BaseUF(Problem):
                 return _uf9_pf(n)
             return None
 
-        x = np.linspace(0.0, 1.0, n, dtype=float)
-        if idx in {1, 2, 3}:
-            return np.column_stack([x, 1.0 - np.sqrt(x)])
-        if idx == 4:
-            return np.column_stack([x, 1.0 - x**2])
-        if idx == 5:
-            bump = 0.15 * np.abs(np.sin(20.0 * np.pi * x))
-            return np.column_stack([x + bump, 1.0 - x + bump])
-        if idx == 6:
-            bump = np.maximum(0.0, 0.7 * np.sin(4.0 * np.pi * x))
-            return np.column_stack([x + bump, 1.0 - x + bump])
-        if idx == 7:
-            t = x**0.2
-            return np.column_stack([t, 1.0 - t])
-        return None
+        return _fronts.uf(idx, n)
 
 
 def _sphere_pf(n: int) -> np.ndarray:
-    r = np.random.default_rng(1).random((max(2, int(n)), 3))
-    nrm = np.linalg.norm(r, axis=1, keepdims=True)
-    nrm[nrm == 0.0] = 1.0
-    return r / nrm
+    return _fronts.uniform_sphere(n, 3)
 
 
 def _nondominated_front_3d(f: np.ndarray) -> np.ndarray:

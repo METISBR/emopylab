@@ -88,6 +88,10 @@ def _update_diversity_archive(AD, pop, ND, R, Z, Xre, sigma, lo, up):
 
 
 class TriMOEATAR(LoopAlgorithm):
+    """Two archives, one per kind of variable (convergence related / Pareto-set related), feed one mating pool. The answer
+    is the diversity archive. The original description then combines it with every peak of the convergence archive, up to
+    N^2 evaluations after the budget is spent; the budget is exact here, so that last combination is not made."""
+
     UNCHARGED_EVALS = True   # the decision-variable analysis uses raw objective calls, as in the reference
 
     def __init__(self, pop_size: int = 100, p_con: float = 0.5, sigma_niche: float = 0.1, eps_peak: float = 0.01,
@@ -154,13 +158,4 @@ class TriMOEATAR(LoopAlgorithm):
         self.Z = np.minimum(self.Z, objs(off).min(axis=0))
         self.AC, self.RankC, self.fS = _update_convergence_archive(self.AC, off, self.NC, self.Z, self.Xic, self.sigma, lo, up)
         self.AD, self.RankD = _update_diversity_archive(self.AD, off, self.ND, self.R, self.Z, self.Xre, self.sigma, lo, up)
-        if self.FE >= self.max_FE and self.Xic.sum() > 0:
-            peak = np.where(((self.fS - self.fS.min()) < self.eps_peak) & (self.RankC == 1))[0]
-            if len(peak):
-                ACd, ADd = decs(self.AC), decs(self.AD)
-                n = len(ADd)
-                FS = np.full((len(peak) * n, self.D), np.nan)
-                FS[:, self.Xic] = np.repeat(ACd[peak][:, self.Xic], n, axis=0)
-                FS[:, self.Xre] = np.tile(ADd[:, self.Xre], (len(peak), 1))
-                self.AD = self.evaluate(FS)
         self.pop = self.AD

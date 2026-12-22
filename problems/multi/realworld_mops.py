@@ -29,15 +29,13 @@ from core.problem import Problem
 
 try:
     from scipy.io import loadmat, savemat
-    from scipy.stats import norm
 except Exception:  # pragma: no cover - optional dependency at runtime
     loadmat = None
     savemat = None
-    norm = None
 
 
 def _require_scipy():
-    if loadmat is None or savemat is None or norm is None:
+    if loadmat is None or savemat is None:
         raise RuntimeError("scipy is required for realworld_mops problems (scipy.io + scipy.stats).")
 
 
@@ -191,6 +189,8 @@ def _load_or_create_mqap(m: int, d: int, c: float) -> tuple[np.ndarray, list[np.
         a = np.asarray(data["a"], dtype=float)
         b = _matlab_cell_to_list(data["b"])
         return a, b
+
+    from scipy.stats import norm  # slow to load, and only needed to create an instance
 
     rng = _rng()
     a = rng.integers(1, 101, size=(d, d)).astype(float)

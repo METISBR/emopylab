@@ -21,6 +21,7 @@ It is intentionally compact and practical, not a line-by-line port.
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 from typing import Optional, Tuple
 
 import numpy as np
@@ -44,13 +45,17 @@ ALGORITHM_FLAGS = {
     "DISK_2025": {"multi", "many"},
 }
 
-try:
-    from sklearn.gaussian_process import GaussianProcessRegressor
-    from sklearn.gaussian_process.kernels import ConstantKernel, Matern, WhiteKernel
 
-    _SKLEARN_OK = True
-except Exception:  # pragma: no cover
-    _SKLEARN_OK = False
+@lru_cache(maxsize=1)
+def _gaussian_process_tools() -> Optional[tuple]:
+    """scikit-learn's GPR and kernels, or ``None`` without scikit-learn. Loaded by the first surrogate, because
+    every start of the workspace imports this module to list the solver."""
+    try:
+        from sklearn.gaussian_process import GaussianProcessRegressor
+        from sklearn.gaussian_process.kernels import ConstantKernel, Matern, WhiteKernel
+    except Exception:  # pragma: no cover
+        return None
+    return GaussianProcessRegressor, ConstantKernel, Matern, WhiteKernel
 
 
 def _force_cpu_backend(algorithm, reason: str) -> None:
@@ -317,13 +322,12 @@ class DISK_2025(Algorithm):
         self.archive_F = F_all[uniq_idx]
 
     def _can_train_surrogate(self) -> bool:
-        if not _SKLEARN_OK:
-            return False
         if self.archive_X is None or self.archive_F is None:
             return False
-        return len(self.archive_X) >= self.min_training_size
+        return len(self.archive_X) >= self.min_training_size and _gaussian_process_tools() is not None
 
     def _surrogate_predict(self, X_query: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        GaussianProcessRegressor, ConstantKernel, Matern, WhiteKernel = _gaussian_process_tools()
         X_train = self.archive_X
         F_train = self.archive_F
         n_train = len(X_train)

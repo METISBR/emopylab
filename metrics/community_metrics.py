@@ -3,6 +3,8 @@ from typing import Any
 
 import numpy as np
 
+from metrics._distances import distance_minima as _distance_minima
+from metrics._distances import spacing_minima as _spacing_minima
 from metrics.indicators import HV as _NativeHV
 
 try:
@@ -385,13 +387,15 @@ def _community_hv(pop_obj: np.ndarray, optimum: np.ndarray, context: dict[str, A
     from metrics.hv_fast_mc import HV_fast_MC
     return float(HV_fast_MC(pop_obj, optimum,
                             sample_num=int(context.get("hv_mc_samples", 10_000)),
-                            context=context))
+                            context=context, mode="normalized"))
 
 
 def _subset_task_population(context: dict[str, Any], task_id: int) -> np.ndarray:
     X = _get_current_X(context)
     F = context.get("current_population_F")
-    if X is None or F is None:
+    problem = context.get("problem")
+    # Only a multitasking problem keeps a task label in the last variable.
+    if X is None or F is None or not (problem is None or isinstance(problem, str) or hasattr(problem, "n_tasks")):
         return np.empty((0, 0), dtype=float)
 
     F_arr = _as_2d(F)
@@ -400,7 +404,11 @@ def _subset_task_population(context: dict[str, Any], task_id: int) -> np.ndarray
         return np.empty((0, F_arr.shape[1] if F_arr.ndim == 2 else 0), dtype=float)
 
     task_col = X_arr[:, -1]
-    mask = np.isfinite(task_col) & np.isclose(task_col, float(task_id))
+    # Real-coded solvers leave a fractional label, which the problems round before evaluating.
+    mask = np.isfinite(task_col) & (np.rint(task_col) == task_id)
+    feasible = _infer_feasible_mask(context, len(F_arr))
+    if feasible is not None:
+        mask &= feasible
     if not np.any(mask):
         return np.empty((0, F_arr.shape[1]), dtype=float)
     return _non_dominated_front(F_arr[mask])
@@ -411,8 +419,8 @@ def _igd_value(pop_obj: np.ndarray, optimum: np.ndarray) -> float:
         return float("nan")
     if pop_obj.shape[1] != optimum.shape[1]:
         return float("nan")
-    dist = _pairwise_euclidean(optimum, pop_obj)
-    return float(np.mean(np.min(dist, axis=1)))
+    _, dist = _distance_minima(pop_obj, optimum)
+    return float(np.mean(dist))
 
 
 def _gd_value(pop_obj: np.ndarray, optimum: np.ndarray) -> float:
@@ -420,7 +428,7 @@ def _gd_value(pop_obj: np.ndarray, optimum: np.ndarray) -> float:
         return float("nan")
     if pop_obj.shape[1] != optimum.shape[1]:
         return float("nan")
-    dist = np.min(_pairwise_euclidean(pop_obj, optimum), axis=1)
+    dist, _ = _distance_minima(pop_obj, optimum)
     return float(np.linalg.norm(dist) / max(1, dist.size))
 
 
@@ -429,8 +437,8 @@ def _deltap_value(pop_obj: np.ndarray, optimum: np.ndarray) -> float:
         return float("nan")
     if pop_obj.shape[1] != optimum.shape[1]:
         return float("nan")
-    dist = _pairwise_euclidean(optimum, pop_obj)
-    return float(max(np.mean(np.min(dist, axis=1)), np.mean(np.min(dist, axis=0))))
+    rows, cols = _distance_minima(pop_obj, optimum)
+    return float(max(np.mean(cols), np.mean(rows)))
 
 
 def _igdp_value(pop_obj: np.ndarray, optimum: np.ndarray, p: float = 2.0) -> float:
@@ -446,15 +454,8 @@ def _igdp_value(pop_obj: np.ndarray, optimum: np.ndarray, p: float = 2.0) -> flo
         p = 2.0
     if not math.isfinite(p) or p <= 0.0:
         p = 2.0
-    diff = pop_obj[None, :, :] - optimum[:, None, :]
-    diff = np.maximum(diff, 0.0)
-    if abs(p - 2.0) <= 1e-12:
-        delta = np.sqrt(np.sum(diff * diff, axis=2))
-    elif abs(p - 1.0) <= 1e-12:
-        delta = np.sum(diff, axis=2)
-    else:
-        delta = np.sum(np.power(diff, p), axis=2) ** (1.0 / p)
-    return float(np.mean(np.min(delta, axis=1)))
+    _, nearest = _distance_minima(pop_obj, optimum, positive_p=p)
+    return float(np.mean(nearest))
 
 
 def _robust_metric_samples(context: dict[str, Any]) -> list[np.ndarray]:
@@ -462,6 +463,17 @@ def _robust_metric_samples(context: dict[str, Any]) -> list[np.ndarray]:
     X = _get_current_X(context)
     if problem is None or X is None or X.size == 0:
         return []
+    native = getattr(problem, "perturb", None)
+    if callable(native):
+        # The robust problems of the catalog return (F, G), shaped (disturbance, solution, value). A private generator
+        # makes the metric a function of the population and leaves the run's random stream alone.
+        try:
+            F, G = native(X, rng=np.random.default_rng(int(context.get("seed", 1) or 1)))
+        except Exception:  # noqa: BLE001
+            return []
+        feasible = np.all(np.asarray(G) <= 0, axis=2) if np.size(G) else np.ones(np.shape(F)[:2], dtype=bool)
+        return [f[ok] for f, ok in zip(np.asarray(F, dtype=float), feasible) if ok.any()]
+
     perturb = getattr(problem, "Perturb", None)
     if not callable(perturb):
         return []
@@ -529,7 +541,7 @@ def _cpf_map(x: np.ndarray, pf: np.ndarray) -> np.ndarray:
         for j in range(k + 1, m):
             if x[i, k] == 0:
                 continue
-            prod_tail = np.prod(c[(m - j + 1) : (m - k)]) if (m - j + 1) < (m - k) else 1.0
+            prod_tail = np.prod(c[m - j : m - k - 1])
             temp = (x[i, j] / x[i, k]) * prod_tail
             c[m - j - 1] = 1.0 / (temp + 1.0)
         y[i, :] = c[: m - 1]
@@ -596,7 +608,11 @@ def _dm_cal_m(h: np.ndarray, H: np.ndarray) -> float:
     return float(m_val)
 
 
-def _task_metric_optimum(context: dict[str, Any]) -> np.ndarray | None:
+def _task_metric_optimum(context: dict[str, Any], task_id: int) -> np.ndarray | None:
+    """Reference front of one task. A multitasking problem has one front per task (``task_front``)."""
+    task_front = getattr(context.get("problem"), "task_front", None)
+    if callable(task_front):
+        return _as_2d(task_front(task_id))
     return _get_reference_front(context)
 
 
@@ -732,7 +748,10 @@ def _metric_Upper_level_Min_value(front: np.ndarray, context: dict[str, Any]) ->
 
 
 def _metric_Min_value(front: np.ndarray, context: dict[str, Any]) -> float:
-    pop_obj = _get_front(front)
+    pop_obj = _get_current_F(context, front)
+    feasible = _infer_feasible_mask(context, len(pop_obj))
+    if feasible is not None:
+        pop_obj = pop_obj[feasible]
     if pop_obj.size == 0:
         return float("nan")
     return float(np.min(pop_obj[:, 0]))
@@ -743,54 +762,36 @@ def _metric_PD(front: np.ndarray, context: dict[str, Any]) -> float:
     if pop_all.size == 0:
         return float("nan")
     n = pop_all.shape[0]
+    if not np.isfinite(pop_all).all():
+        return float("nan")
     if n <= 1:
         return 0.0
 
-    # For large fronts, use scipy MST instead of O(n³) custom Prim's
-    if n > 500:
-        try:
-            from scipy.sparse.csgraph import minimum_spanning_tree
-            D_full = _pairwise_minkowski(pop_all, pop_all, p=0.1)
-            mst = minimum_spanning_tree(D_full)
-            return float(mst.sum())
-        except Exception:
-            pass  # Fall through to original algorithm
-
-    C = np.eye(n, dtype=bool)
-    D = _pairwise_minkowski(pop_all, pop_all, p=0.1)
-    np.fill_diagonal(D, np.inf)
+    # Each connected component has one active row. Attach the row whose
+    # nearest external neighbour is farthest away, then retire that row.
+    distances = _pairwise_minkowski(pop_all, pop_all, p=0.1)
+    np.fill_diagonal(distances, np.inf)
+    component = np.arange(n)
+    neighbour = distances.argmin(axis=1)
+    nearest = distances[component, neighbour]
     score = 0.0
-
     for _ in range(n - 1):
+        # A cyclic candidate is discarded only when selected. Eagerly
+        # filtering the entire component would change the next maximum.
         while True:
-            d = np.min(D, axis=1)
-            J = np.argmin(D, axis=1)
-            i = int(np.argmax(d))
-            j = int(J[i])
-
-            if D[j, i] != -np.inf:
-                D[j, i] = np.inf
-            if D[i, j] != -np.inf:
-                D[i, j] = np.inf
-
-            P = np.any(C[i, :], axis=0)
-            # Scalar bool can happen for degenerate shapes; normalize to vector.
-            if np.isscalar(P):
-                P = C[i, :].copy()
-            while not bool(np.asarray(P)[j]):
-                newP = np.any(C[np.asarray(P, dtype=bool), :], axis=0)
-                if np.array_equal(np.asarray(P, dtype=bool), np.asarray(newP, dtype=bool)):
-                    break
-                P = newP
-
-            if not bool(np.asarray(P)[j]):
+            i = int(nearest.argmax())
+            j = neighbour[i]
+            distances[i, j] = distances[j, i] = np.inf
+            if neighbour[j] == i and nearest[j] != -np.inf:
+                neighbour[j] = distances[j].argmin()
+                nearest[j] = distances[j, neighbour[j]]
+            if component[i] != component[j]:
                 break
-
-        C[i, j] = True
-        C[j, i] = True
-        D[i, :] = -np.inf
-        score += float(d[i])
-
+            neighbour[i] = distances[i].argmin()
+            nearest[i] = distances[i, neighbour[i]]
+        score += nearest[i]
+        nearest[i] = -np.inf
+        component[component == i] = component[j]
     return float(score)
 
 
@@ -800,9 +801,7 @@ def _metric_Spacing(front: np.ndarray, context: dict[str, Any]) -> float:
         return float("nan")
     if pop_obj.shape[0] <= 1:
         return 0.0
-    dist = _pairwise_cityblock(pop_obj, pop_obj)
-    np.fill_diagonal(dist, np.inf)
-    nearest = np.min(dist, axis=1)
+    nearest = _spacing_minima(pop_obj)
     if nearest.size <= 1:
         return 0.0
     return float(np.std(nearest, ddof=1))
@@ -825,13 +824,13 @@ def _metric_Spread(front: np.ndarray, context: dict[str, Any]) -> float:
     nearest = np.min(dis1, axis=1)
     d2 = np.mean(nearest)
     den = d1 + (pop_obj.shape[0] - pop_obj.shape[1]) * d2
-    if abs(den) <= 1e-12:
+    if den == 0.0:
         return float("nan")
     return float((d1 + np.sum(np.abs(nearest - d2))) / den)
 
 
 def _metric_Task1_HV(front: np.ndarray, context: dict[str, Any]) -> float:
-    optimum = _task_metric_optimum(context)
+    optimum = _task_metric_optimum(context, 1)
     if optimum is None:
         return float("nan")
     pop_obj = _subset_task_population(context, task_id=1)
@@ -841,7 +840,7 @@ def _metric_Task1_HV(front: np.ndarray, context: dict[str, Any]) -> float:
 
 
 def _metric_Task1_IGD(front: np.ndarray, context: dict[str, Any]) -> float:
-    optimum = _task_metric_optimum(context)
+    optimum = _task_metric_optimum(context, 1)
     if optimum is None:
         return float("nan")
     pop_obj = _subset_task_population(context, task_id=1)
@@ -856,7 +855,7 @@ def _metric_Task1_Min_value(front: np.ndarray, context: dict[str, Any]) -> float
 
 
 def _metric_Task2_HV(front: np.ndarray, context: dict[str, Any]) -> float:
-    optimum = _task_metric_optimum(context)
+    optimum = _task_metric_optimum(context, 2)
     if optimum is None:
         return float("nan")
     pop_obj = _subset_task_population(context, task_id=2)
@@ -866,7 +865,7 @@ def _metric_Task2_HV(front: np.ndarray, context: dict[str, Any]) -> float:
 
 
 def _metric_Task2_IGD(front: np.ndarray, context: dict[str, Any]) -> float:
-    optimum = _task_metric_optimum(context)
+    optimum = _task_metric_optimum(context, 2)
     if optimum is None:
         return float("nan")
     pop_obj = _subset_task_population(context, task_id=2)
@@ -976,7 +975,9 @@ def _metric_R2(front: np.ndarray, context: dict[str, Any]) -> float:
     if F.size == 0:
         return float("nan")
     optimum = _robust_optimum_front(context)
-    W = context.get("ref_dirs") or context.get("weights")
+    W = context.get("ref_dirs")
+    if W is None:
+        W = context.get("weights")
     p_part = context.get("r2_partitions")
     return float(r2_indicator(F, PF=optimum, W=W, n_partitions=p_part))
 

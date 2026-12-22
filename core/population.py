@@ -5,7 +5,7 @@ Standalone implementation of Population (EmoPyLab 2026).
 from __future__ import annotations
 
 import numpy as np
-from typing import Any, Optional, Union
+from typing import Any, Literal, Optional, Union
 
 from core.individual import Individual, calc_cv as ind_calc_cv
 
@@ -17,6 +17,8 @@ __all__ = [
     "calc_cv",
 ]
 
+
+_MemoryOrder = Literal["C", "F", "A", "K"]
 
 class Population(np.ndarray):
     """Array of Individuals representing a population in evolutionary algorithms."""
@@ -122,13 +124,29 @@ class Population(np.ndarray):
     def extract(self, *keys, to_numpy: bool = True):
         return self.get(*keys, to_numpy=to_numpy)
 
-    def copy(self, deep: bool = True):
-        if deep:
-            import copy
-            copied_individuals = [ind.copy(deep=True) for ind in self]
-            return Population(copied_individuals)
+    def copy(self, order: Union[_MemoryOrder, None, bool] = "C", *, deep: bool = True) -> Population:
+        """Copy the population, honoring NumPy's ``order`` memory layout for the new array.
+
+        NumPy names this argument ``order``; older EmoPyLab callers passed the deep-copy flag positionally, so a
+        boolean first argument keeps meaning "deep".
+        """
+        if isinstance(order, bool):
+            deep, order = order, "C"
+        # ``np.empty`` accepts only C/F; A and K inherit the source layout, and an unknown value means K.
+        if order in ("C", "F"):
+            resolved: Literal["C", "F"] = order
+        elif order in ("A", "K", None):
+            source = np.asarray(self)
+            resolved = "F" if source.flags.f_contiguous and not source.flags.c_contiguous else "C"
         else:
-            return Population([ind for ind in self])
+            resolved = "C"
+        copy_arr = np.asarray(self).copy(order=order if order in ("C", "F", "A", "K") else "K")
+        if not deep:
+            return copy_arr.view(Population)
+        copied_individuals = [ind.copy(deep=True) for ind in copy_arr]
+        result = np.empty(copy_arr.shape, dtype=object, order=resolved)
+        result[:] = copied_individuals
+        return result.view(Population)
 
     @classmethod
     def merge(cls, a, b=None, *args):

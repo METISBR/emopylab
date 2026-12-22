@@ -14,7 +14,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .platemo_map import PLATEMO_ADAPTATIONS
+from .community_catalog import COMMUNITY_ALGORITHMS
 
 
 class SolverTier(Enum):
@@ -123,11 +123,16 @@ def list_problem_classes() -> list[str]:
     return sorted(name for name in list_problem_names() if not name.endswith("_jax"))
 
 
+def count_adaptations(entries: list[str]) -> int:
+    """Count the algorithms published by the community in an existing catalog snapshot."""
+    return sum(name in COMMUNITY_ALGORITHMS for name in entries)
+
+
 def catalog_counts(root_dir: Path | None = None) -> dict[str, Any]:
     """The figures of the catalog and the rule that produces each of them.
 
     * ``algorithm_entries``: packages under ``algorithms/``;
-    * ``platemo_adaptations``: entries that adapt an algorithm distributed with PlatEMO v4.14 and keep its name;
+    * ``community_algorithms``: entries that implement an algorithm published by the community, under its usual name;
     * ``other_entries``: the remaining entries (native solvers, solvers under the project's own short names,
       shared utilities);
     * ``shared_utility_entries``: entries that hold shared code, not a solver;
@@ -135,11 +140,11 @@ def catalog_counts(root_dir: Path | None = None) -> dict[str, Any]:
     * ``problem_classes``: benchmark problem classes of ``problems.registry``.
     """
     entries = list_algorithm_entries(root_dir)
-    adapted = [e for e in entries if e in PLATEMO_ADAPTATIONS]
+    adapted = count_adaptations(entries)
     return {
         "algorithm_entries": len(entries),
-        "platemo_adaptations": len(adapted),
-        "other_entries": len(entries) - len(adapted),
+        "community_algorithms": adapted,
+        "other_entries": len(entries) - adapted,
         "shared_utility_entries": sorted(e for e in entries if e in SHARED_UTILITY_ENTRIES),
         "native_tier1_entries": sorted(e for e in entries if e in TIER_1_NATIVE_REGISTRY),
         "moead_family_entries": sum(1 for e in entries if _MOEAD_FAMILY.search(e)),
@@ -154,7 +159,7 @@ def print_taxonomy_summary() -> None:
     print("=" * 70)
     print(f"  EmoPyLab Metaheuristic Catalog Taxonomy ({counts['algorithm_entries']} entries)")
     print("=" * 70)
-    print(f"  - Adaptations of algorithms distributed with PlatEMO v4.14: {counts['platemo_adaptations']}")
+    print(f"  - Algorithms published by the scientific community: {counts['community_algorithms']}")
     print(f"  - Other entries: {counts['other_entries']} "
           f"(of which shared utility packages: {', '.join(counts['shared_utility_entries']) or 'none'})")
     print(f"  - MOEA/D-family entries: {counts['moead_family_entries']}")
@@ -243,7 +248,7 @@ __all__ = [
     "SolverTier",
     "SolverMetadata",
     "TIER_1_NATIVE_REGISTRY",
-    "PLATEMO_ADAPTATIONS",
+    "COMMUNITY_ALGORITHMS",
     "SHARED_UTILITY_ENTRIES",
     "catalog_counts",
     "list_algorithm_entries",

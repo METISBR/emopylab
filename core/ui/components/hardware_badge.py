@@ -15,6 +15,7 @@ from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 from core.ui.icons import get_icon
+from core.ui.styles import AppStyles
 
 
 class HardwareStatusBadge(QWidget):
@@ -35,7 +36,7 @@ class HardwareStatusBadge(QWidget):
 
         self.dot_label = QLabel(self)
         self.dot_label.setFixedSize(8, 8)
-        self.dot_label.setStyleSheet("border-radius: 4px; background-color: #10B981;")
+        self.dot_label.setStyleSheet(f"border-radius: 4px; background-color: {AppStyles.PRIMARY};")
         layout.addWidget(self.dot_label)
 
         self.text_label = QLabel(self)
@@ -50,24 +51,22 @@ class HardwareStatusBadge(QWidget):
             self._backend = "jax"
             self._device = device_label or "⚡ JAX Vectorized"
             self._is_accelerated = True
-            dot_color = "#10B981"  # Neon Emerald
-            badge_bg = "rgba(16, 185, 129, 0.15)"
-            badge_border = "rgba(16, 185, 129, 0.4)"
+            dot_color = AppStyles.PRIMARY
         elif backend_clean in {"mlx", "apple"}:
             self._backend = "mlx"
             self._device = device_label or "🍏 Apple MLX Engine"
             self._is_accelerated = True
-            dot_color = "#06B6D4"  # Cyan
-            badge_bg = "rgba(6, 182, 212, 0.15)"
-            badge_border = "rgba(6, 182, 212, 0.4)"
+            dot_color = AppStyles.PRIMARY
         else:
             self._backend = "cpu"
             self._device = device_label or "🖥️ CPU Core Engine"
             self._is_accelerated = False
-            dot_color = "#F59E0B"  # Amber Gold
-            badge_bg = "rgba(245, 158, 11, 0.15)"
-            badge_border = "rgba(245, 158, 11, 0.4)"
+            dot_color = AppStyles.PRIMARY
 
+        color = QColor(dot_color)
+        red, green, blue, _ = color.getRgb()
+        badge_bg = f"rgba({red}, {green}, {blue}, 0.15)"
+        badge_border = f"rgba({red}, {green}, {blue}, 0.4)"
         self.dot_label.setStyleSheet(f"border-radius: 4px; background-color: {dot_color};")
         self.text_label.setText(self._device)
         self.setStyleSheet(f"""

@@ -72,7 +72,7 @@ class LSMOF(LoopAlgorithm):
             fit.append(f)
             new.append(o)
         popnew = Population.merge(*new)
-        arc = popnew[nd_sort(objs(popnew), None, 1)[0] == 1]
+        arc = self.found = popnew[nd_sort(objs(popnew), None, 1)[0] == 1]
         pos, cost = w0.copy(), np.array(fit)
         temp = None
         pCR, bmin, bmax = 0.2, 0.2, 0.8
@@ -108,9 +108,15 @@ class LSMOF(LoopAlgorithm):
             off = self.evaluate(de(pr, decs(pop[m1]), decs(pop[m2]), decs(pop[m3]), rng=rng))
         return _selection(Population.merge(pop, off), N)[0]
 
+    found = None
+
+    def finish(self):
+        if self.found is not None:          # the budget ended inside the weight optimisation
+            self.pop = _selection(Population.merge(self.pop, self.found), self.N)[0]
+
     def step(self):
         if self.FE < 0.6 * self.max_FE:
             arc = self._weight_optimization(self.pop)
-            self.pop = _selection(Population.merge(self.pop, arc), self.N)[0]
+            self.pop, self.found = _selection(Population.merge(self.pop, arc), self.N)[0], None
         else:
             self.pop = self._sub_nsga2(self.pop)

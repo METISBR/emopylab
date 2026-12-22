@@ -25,7 +25,7 @@ class SFADE(LoopAlgorithm):
 
     def initial_size(self):
         self.W, self.pop_size = uniform_point(self.pop_size, self.M)
-        self.T = int(np.ceil(self.pop_size / 10))
+        self.T = max(3, int(np.ceil(self.pop_size / 10)))  # each member needs two distinct neighbours
         self.B = neighbors_of(self.W, self.T)
         return self.pop_size
 

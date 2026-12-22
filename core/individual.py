@@ -5,7 +5,8 @@ Standalone implementation of Individual and constraint violation utilities (EmoP
 from __future__ import annotations
 
 import copy
-from typing import Any, Optional, Tuple, Union
+from collections.abc import Callable
+from typing import Any, Optional, Tuple, Union, TypedDict
 from warnings import warn
 import numpy as np
 
@@ -16,40 +17,67 @@ __all__ = [
     "constr_to_cv",
 ]
 
+class ConstraintConfig(TypedDict, total=False):
+    scale: Optional[float]
+    eps: float
+    pow: Optional[float]
+    func: Callable[[np.ndarray], object]
 
-def default_config() -> dict:
+
+class IndividualConfig(TypedDict, total=False):
+    cache: bool
+    cv_eps: float
+    cv_ieq: ConstraintConfig
+    cv_eq: ConstraintConfig
+
+
+def default_config() -> IndividualConfig:
     """Get default constraint violation configuration settings."""
-    return dict(
-        cache=True,
-        cv_eps=0.0,
-        cv_ieq=dict(scale=None, eps=0.0, pow=None, func=np.sum),
-        cv_eq=dict(scale=None, eps=1e-4, pow=None, func=np.sum),
-    )
+    cv_ieq: ConstraintConfig = {"scale": None, "eps": 0.0, "pow": None, "func": np.sum}
+    cv_eq: ConstraintConfig = {"scale": None, "eps": 1e-4, "pow": None, "func": np.sum}
+    return {"cache": True, "cv_eps": 0.0, "cv_ieq": cv_ieq, "cv_eq": cv_eq}
 
 
 class Individual:
     """Base class representing an individual in population-based optimization."""
 
-    default_config = default_config
+    default_config = staticmethod(default_config)
+
+    config: IndividualConfig
+    data: dict[str, object]
+    _X: Optional[np.ndarray]
+    _F: Optional[np.ndarray]
+    _G: Optional[np.ndarray]
+    _H: Optional[np.ndarray]
+    _dF: Optional[np.ndarray]
+    _dG: Optional[np.ndarray]
+    _dH: Optional[np.ndarray]
+    _ddF: Optional[np.ndarray]
+    _ddG: Optional[np.ndarray]
+    _ddH: Optional[np.ndarray]
+    _CV: Optional[np.ndarray]
+    _FEAS: Optional[np.ndarray]
+    evaluated: Optional[set[object]]
 
     def __init__(
         self,
-        config: Optional[dict] = None,
-        **kwargs: Any,
+        config: Optional[IndividualConfig] = None,
+        **kwargs: object,
     ) -> None:
-        self._X = None
-        self._F = None
-        self._G = None
-        self._H = None
-        self._dF = None
-        self._dG = None
-        self._dH = None
-        self._ddF = None
-        self._ddG = None
-        self._ddH = None
+        empty = np.array([])
+        self._X = empty
+        self._F = empty
+        self._G = empty
+        self._H = empty
+        self._dF = empty
+        self._dG = empty
+        self._dH = empty
+        self._ddF = empty
+        self._ddG = empty
+        self._ddH = empty
         self._CV = None
         self._FEAS = None
-        self.evaluated = None
+        self.evaluated = set()
 
         self.reset()
         self.data = {}
@@ -92,13 +120,13 @@ class Individual:
     # -------------------------------------------------------
 
     @property
-    def X(self) -> np.ndarray:
+    def X(self) -> Optional[np.ndarray]:
         if isinstance(self._X, np.ndarray) and self._X.ndim > 1:
             return self._X.squeeze()
         return self._X
 
     @X.setter
-    def X(self, value: np.ndarray) -> None:
+    def X(self, value: Optional[np.ndarray]) -> None:
         if isinstance(value, np.ndarray):
             if value.ndim > 1:
                 value = np.squeeze(value)
@@ -107,13 +135,13 @@ class Individual:
         self._X = value
 
     @property
-    def F(self) -> np.ndarray:
+    def F(self) -> Optional[np.ndarray]:
         if isinstance(self._F, np.ndarray) and self._F.ndim > 1:
             return self._F.squeeze()
         return self._F
 
     @F.setter
-    def F(self, value: np.ndarray) -> None:
+    def F(self, value: Optional[np.ndarray]) -> None:
         if isinstance(value, np.ndarray):
             if value.ndim > 1:
                 value = np.squeeze(value)
@@ -122,13 +150,13 @@ class Individual:
         self._F = value
 
     @property
-    def G(self) -> np.ndarray:
+    def G(self) -> Optional[np.ndarray]:
         if isinstance(self._G, np.ndarray) and self._G.ndim > 1:
             return self._G.squeeze()
         return self._G
 
     @G.setter
-    def G(self, value: np.ndarray) -> None:
+    def G(self, value: Optional[np.ndarray]) -> None:
         if isinstance(value, np.ndarray):
             if value.ndim > 1:
                 value = np.squeeze(value)
@@ -137,13 +165,13 @@ class Individual:
         self._G = value
 
     @property
-    def H(self) -> np.ndarray:
+    def H(self) -> Optional[np.ndarray]:
         if isinstance(self._H, np.ndarray) and self._H.ndim > 1:
             return self._H.squeeze()
         return self._H
 
     @H.setter
-    def H(self, value: np.ndarray) -> None:
+    def H(self, value: Optional[np.ndarray]) -> None:
         if isinstance(value, np.ndarray):
             if value.ndim > 1:
                 value = np.squeeze(value)
@@ -151,7 +179,7 @@ class Individual:
                 value = np.array([value])
         self._H = value
     @property
-    def CV(self) -> np.ndarray:
+    def CV(self) -> Optional[np.ndarray]:
         config = self.config
         cache = config.get("cache", True)
 
@@ -163,18 +191,19 @@ class Individual:
             return self._CV
 
     @CV.setter
-    def CV(self, value: np.ndarray) -> None:
+    def CV(self, value: Optional[np.ndarray]) -> None:
         self._CV = value
 
     @property
-    def FEAS(self) -> np.ndarray:
+    def FEAS(self) -> Union[np.ndarray, bool, None]:
         if self._FEAS is not None:
             return self._FEAS
         eps = self.config.get("cv_eps", 0.0)
-        return self.CV <= eps
+        cv = self.CV
+        return cv is not None and bool(np.all(cv <= eps))
 
     @FEAS.setter
-    def FEAS(self, value: np.ndarray) -> None:
+    def FEAS(self, value: Optional[np.ndarray]) -> None:
         self._FEAS = np.asarray(value, dtype=bool)
 
     # -------------------------------------------------------
@@ -182,51 +211,51 @@ class Individual:
     # -------------------------------------------------------
 
     @property
-    def dF(self) -> np.ndarray:
+    def dF(self) -> Optional[np.ndarray]:
         return self._dF
 
     @dF.setter
-    def dF(self, value: np.ndarray) -> None:
+    def dF(self, value: Optional[np.ndarray]) -> None:
         self._dF = value
 
     @property
-    def dG(self) -> np.ndarray:
+    def dG(self) -> Optional[np.ndarray]:
         return self._dG
 
     @dG.setter
-    def dG(self, value: np.ndarray) -> None:
+    def dG(self, value: Optional[np.ndarray]) -> None:
         self._dG = value
 
     @property
-    def dH(self) -> np.ndarray:
+    def dH(self) -> Optional[np.ndarray]:
         return self._dH
 
     @dH.setter
-    def dH(self, value: np.ndarray) -> None:
+    def dH(self, value: Optional[np.ndarray]) -> None:
         self._dH = value
 
     @property
-    def ddF(self) -> np.ndarray:
+    def ddF(self) -> Optional[np.ndarray]:
         return self._ddF
 
     @ddF.setter
-    def ddF(self, value: np.ndarray) -> None:
+    def ddF(self, value: Optional[np.ndarray]) -> None:
         self._ddF = value
 
     @property
-    def ddG(self) -> np.ndarray:
+    def ddG(self) -> Optional[np.ndarray]:
         return self._ddG
 
     @ddG.setter
-    def ddG(self, value: np.ndarray) -> None:
+    def ddG(self, value: Optional[np.ndarray]) -> None:
         self._ddG = value
 
     @property
-    def ddH(self) -> np.ndarray:
+    def ddH(self) -> Optional[np.ndarray]:
         return self._ddH
 
     @ddH.setter
-    def ddH(self, value: np.ndarray) -> None:
+    def ddH(self, value: Optional[np.ndarray]) -> None:
         self._ddH = value
 
     # -------------------------------------------------------
@@ -234,11 +263,11 @@ class Individual:
     # -------------------------------------------------------
 
     @property
-    def x(self) -> np.ndarray:
+    def x(self) -> Optional[np.ndarray]:
         return self.X
 
     @property
-    def f(self) -> float:
+    def f(self) -> Optional[float]:
         return self.F[0] if self.F is not None and len(self.F) > 0 else None
 
     @property
@@ -249,10 +278,13 @@ class Individual:
 
     @property
     def feas(self) -> bool:
-        return bool(self.FEAS[0]) if self.FEAS is not None and len(self.FEAS) > 0 else True
+        feas = self.FEAS
+        if isinstance(feas, np.ndarray) and feas.size > 0:
+            return bool(feas[0])
+        return True
 
     @property
-    def feasible(self) -> np.ndarray:
+    def feasible(self) -> Union[np.ndarray, bool, None]:
         warn(
             "The ``feasible`` property for ``Individual`` is deprecated, use ``FEAS`` instead",
             DeprecationWarning,
@@ -275,7 +307,7 @@ class Individual:
             self.data[key] = value
         return self
 
-    def get(self, *keys: str) -> Union[tuple, object]:
+    def get(self, *keys: str) -> Union[tuple[object, ...], object, None]:
         ret = []
         for key in keys:
             if key in ("feasible", "FEAS"):
@@ -310,10 +342,11 @@ class Individual:
             obj.__dict__ = copy.copy(src.__dict__)
         return obj
 
+
 def calc_cv(
     G: Optional[np.ndarray] = None,
     H: Optional[np.ndarray] = None,
-    config: Optional[dict] = None,
+    config: Optional[IndividualConfig] = None,
 ) -> np.ndarray:
     """Calculate constraint violation."""
     if G is None:
@@ -341,11 +374,11 @@ def calc_cv(
 
 
 def constr_to_cv(
-    c: Union[np.ndarray, None],
+    c: Optional[np.ndarray],
     eps: float = 0.0,
     scale: Optional[float] = None,
     pow: Optional[float] = None,
-    func: object = np.mean,
+    func: Callable[[np.ndarray], object] = np.mean,
 ) -> float:
     """Convert raw constraint vector to aggregated violation float."""
     if c is None or len(c) == 0:
@@ -357,4 +390,4 @@ def constr_to_cv(
     if pow is not None:
         c = c ** pow
 
-    return float(func(c))
+    return float(np.asarray(func(c)).item())

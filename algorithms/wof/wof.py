@@ -115,6 +115,11 @@ class _Space:
     def __init__(self, algo, N, lower, upper, dummy=None):
         self.algo, self.N, self.lower, self.upper, self.dummy = algo, N, lower, upper, dummy
 
+    def report(self, pop):
+        """Publish the population after each generation, because the budget may end inside an optimisation."""
+        if self.dummy is None:
+            self.algo.pop = pop
+
     def make(self, X, V=None):
         algo = self.algo
         if self.dummy is None:
@@ -137,6 +142,7 @@ def _opt_nsga2(algo, sp, pop, evaluations):
         mate = tournament(2, sp.N, front, -crowd, rng=algo.rng)
         off = sp.make(_ga(algo.rng, decs(pop[mate]), sp.lower, sp.upper))
         pop, front, crowd = _nsga2_sel(Population.merge(pop, off), sp.N)
+        sp.report(pop)
     return pop
 
 
@@ -157,6 +163,7 @@ def _opt_nsga3(algo, sp, pop, Z, evaluations):
         if fo is not None:
             zmin = fo if zmin is None else np.minimum(zmin, fo)
         pop = nsga3_ref.select(Population.merge(pop, off), sp.N, Z, zmin, algo.rng)
+        sp.report(pop)
     return pop
 
 
@@ -192,6 +199,7 @@ def _opt_moead(algo, sp, pop, W, evaluations):
                 g_new = nO * cO + 5 * nO * np.sqrt(1 - cO ** 2)
             for j in np.where(g_old >= g_new)[0]:
                 pop[P[j]] = off[0]
+        sp.report(pop)
     return pop
 
 
@@ -231,6 +239,7 @@ def _opt_smpso(algo, sp, pop, evaluations):
         pop = _smpso_operator(algo, sp, Population.merge(pop, pbest, pick))
         gbest, crowd = _update_gbest(Population.merge(gbest, pop), sp.N)
         pbest = _update_pbest(pbest, pop)
+        sp.report(gbest)
     return gbest
 
 

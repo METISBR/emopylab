@@ -15,6 +15,7 @@ import math
 import numpy as np
 
 from core.problem import Problem
+from problems.multi._fronts import disconnected_front, uniform_simplex as _uniform_simplex
 
 
 def _as_2d(x) -> np.ndarray:
@@ -22,23 +23,6 @@ def _as_2d(x) -> np.ndarray:
     if arr.ndim == 1:
         arr = arr[None, :]
     return arr
-
-
-def _uniform_simplex(n: int, m: int, seed: int = 1) -> np.ndarray:
-    n = max(1, int(n))
-    m = max(2, int(m))
-    if m == 2:
-        x = np.linspace(0.0, 1.0, n)
-        return np.column_stack([x, 1.0 - x])
-    rng = np.random.default_rng(seed)
-    w = rng.random((n, m))
-    w /= np.maximum(np.sum(w, axis=1, keepdims=True), 1e-30)
-    return w
-
-
-def _uniform_box(n: int, d: int, seed: int = 1) -> np.ndarray:
-    rng = np.random.default_rng(seed)
-    return rng.random((max(1, int(n)), max(1, int(d))))
 
 
 def _nondominated_mask(f: np.ndarray) -> np.ndarray:
@@ -411,15 +395,7 @@ class MaF7(_BaseMaF):
         out["F"] = f
 
     def _calc_pareto_front(self, n_pareto_points=200):
-        m = self.n_obj
-        interval = np.array([0.0, 0.251412, 0.631627, 0.859401], dtype=float)
-        median = (interval[1] - interval[0]) / ((interval[3] - interval[2]) + (interval[1] - interval[0]))
-        x = _uniform_box(n_pareto_points, m - 1)
-        mask = x <= median
-        x[mask] = x[mask] * (interval[1] - interval[0]) / median + interval[0]
-        x[~mask] = (x[~mask] - median) * (interval[3] - interval[2]) / (1.0 - median) + interval[2]
-        f_m = 2.0 * (m - np.sum(x / 2.0 * (1.0 + np.sin(3.0 * np.pi * x)), axis=1))
-        return np.column_stack([x, f_m])
+        return disconnected_front(n_pareto_points, self.n_obj)
 
 
 class MaF8(_BaseMaF):
@@ -446,9 +422,7 @@ class MaF8(_BaseMaF):
         xx, yy = np.meshgrid(xs, xs)
         pts = np.column_stack([xx.ravel(), yy.ravel()])
         in_poly = _points_in_poly(pts, self.points)
-        pts = pts[in_poly]
-        if pts.size == 0:
-            return np.empty((0, self.n_obj), dtype=float)
+        pts = np.vstack([self.points, pts[in_poly]])  # the vertices are the extremes of the front
         diff = pts[:, None, :] - self.points[None, :, :]
         return np.sqrt(np.sum(diff**2, axis=2))
 
@@ -515,9 +489,7 @@ class MaF9(_BaseMaF):
         xx, yy = np.meshgrid(xs, xs)
         pts = np.column_stack([xx.ravel(), yy.ravel()])
         in_poly = _points_in_poly(pts, self.points)
-        pts = pts[in_poly]
-        if pts.size == 0:
-            return np.empty((0, self.n_obj), dtype=float)
+        pts = np.vstack([self.points, pts[in_poly]])  # the vertices are the extremes of the front
         f = np.zeros((pts.shape[0], self.n_obj), dtype=float)
         for m in range(self.n_obj):
             line = self.points[[m, (m + 1) % self.n_obj], :]

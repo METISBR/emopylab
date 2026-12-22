@@ -143,6 +143,9 @@ class MTS(LoopAlgorithm):
                 disp[i] = (U[i] - L[i]) / 10
         return 0, best, SR, improve
 
+    def finish(self):
+        self.pop = self.app = adjust_app_set(self.app, self.N, self.rng)
+
     def step(self):
         ps = self.ps
         searches = {1: lambda X, SR, imp: self._ls12(X, SR, imp, 1), 2: lambda X, SR, imp: self._ls12(X, SR, imp, 2), 3: self._ls3}
@@ -160,6 +163,4 @@ class MTS(LoopAlgorithm):
         rank = np.argsort(-self.grade, kind="stable")
         self.enable[:] = False
         self.enable[rank[: self.n_fg]] = True
-        if self.FE >= self.max_FE:
-            self.app = adjust_app_set(self.app, self.N, self.rng)
         self.pop = self.app

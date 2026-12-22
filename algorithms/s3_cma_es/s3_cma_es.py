@@ -267,8 +267,7 @@ class S3CMAES(LoopAlgorithm):
             self.last_best = 1e20 * np.ones(popN)
             self.stop = np.zeros(popN, bool)
             self.converged = None
-        if self.FE >= self.max_FE:
-            final = self.evaluate(np.array([b[0] for b in self.big]))
-            archive = _update_archive(N, Population.merge(final, archive))
+        # The original description also evaluates the first member of every subpopulation once the budget is spent; the
+        # budget is exact here, so the answer is the archive of the solutions evaluated within it.
         self.archive = archive
         self.pop = archive

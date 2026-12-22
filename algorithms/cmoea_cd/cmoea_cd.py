@@ -48,7 +48,8 @@ def _to_numpy(x):
 
 
 def _to_device(x, *, use_gpu: bool = False, dtype=None):
-    return _backend_to_device(x, use_gpu=use_gpu, dtype=dtype)
+    # The archives are NumPy arrays in double precision, which MLX and MPS do not support: the selection stays on the host.
+    return _backend_to_device(x, use_gpu=False, dtype=dtype)
 
 
 def _uniform_points(target: int, n_obj: int) -> np.ndarray:

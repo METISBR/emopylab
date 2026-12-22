@@ -13,6 +13,7 @@ IEEE Transactions on Evolutionary Computation, 2009, 13(2): 284-302.
 import numpy as np
 
 from core.problem import Problem
+from problems.multi._fronts import uniform_simplex as _uniform_simplex
 
 
 def _as_2d(x):
@@ -20,16 +21,6 @@ def _as_2d(x):
     if arr.ndim == 1:
         arr = arr[None, :]
     return arr
-
-
-def _uniform_simplex(n: int, m: int, seed: int = 1) -> np.ndarray:
-    n = max(2, int(n))
-    if m == 2:
-        x = np.linspace(0.0, 1.0, n)
-        return np.column_stack([x, 1.0 - x])
-    rng = np.random.default_rng(seed)
-    w = rng.random((n, m))
-    return w / np.maximum(np.sum(w, axis=1, keepdims=True), 1e-30)
 
 
 class _BaseMOEADDE(Problem):
@@ -42,7 +33,12 @@ class _BaseMOEADDE(Problem):
         m = m_default if n_obj is None else int(n_obj)
         d = d_default if n_var is None else int(n_var)
         d = max(m, d)
-        super().__init__(n_var=d, n_obj=m, xl=0.0, xu=1.0, vtype=float, **kwargs)
+        xl, xu = np.zeros(d), np.ones(d)
+        if idx in {2, 3, 4, 5, 9}:          # the optimal x_j follow sines and cosines: they need [-1, 1]
+            xl[1:] = -1.0
+        elif idx == 6:
+            xl[2:], xu[2:] = -2.0, 2.0
+        super().__init__(n_var=d, n_obj=m, xl=xl, xu=xu, vtype=float, **kwargs)
 
     def _evaluate(self, x, out, *args, **kwargs):
         x = np.clip(_as_2d(x), self.xl, self.xu)

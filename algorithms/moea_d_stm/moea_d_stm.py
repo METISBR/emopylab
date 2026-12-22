@@ -19,7 +19,7 @@ ALGORITHM_FLAGS = {'MOEADSTM': {'integer', 'many', 'multi', 'real'}}
 class MOEADSTM(LoopAlgorithm):
     def initial_size(self):
         self.W, self.pop_size = uniform_point(self.pop_size, self.M)
-        self.T = int(np.ceil(self.pop_size / 10))
+        self.T = max(3, int(np.ceil(self.pop_size / 10)))  # differential evolution takes three neighbours
         self.B = neighbors_of(self.W, self.T)
         return self.pop_size
 

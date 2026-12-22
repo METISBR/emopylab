@@ -62,7 +62,7 @@ class _BaseVNT(Problem):
         xx, yy = np.meshgrid(x, y)
         return np.column_stack([xx.ravel(), yy.ravel()])
 
-    def _calc_pareto_front(self, n_pareto_points=200):
+    def _calc_pareto_front(self, n_pareto_points=10000):
         x = self._sample_grid(int(n_pareto_points))
         out = {}
         self._evaluate(x, out)

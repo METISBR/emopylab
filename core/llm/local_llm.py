@@ -10,22 +10,20 @@ model translates problem descriptions and takes no part in the search.
 
 Usage
 -----
-The default endpoint and model target the Qwen2.5-0.5B-Instruct-4bit
-variant served by mlx-lm on Apple Silicon:
+The model is discovered in the ``models/`` directory at run time; no file
+name is hard-coded, so dropping a new artifact in that directory switches
+the local engine on the next call:
 
     from core.llm.local_llm import LocalLLMClient
     client = LocalLLMClient()
     response = client("Return JSON with n_var=30 and n_obj=2")
 
-Run ``python -m mlx_lm server --model mlx-community/Qwen2.5-0.5B-Instruct-4bit``
-to launch the local server (default port 8080).
-
 Backend chain (highest priority first)
 --------------------------------------
-1. **Apple Silicon + mlx-lm server reachable** — HTTP via
-   ``http://127.0.0.1:8080/v1`` (the canonical mlx-lm endpoint).
-2. **Non-Apple-Silicon + ``llama_cpp`` installed** — in-process GGUF
-   runtime via ``Llama.from_pretrained``, no external HTTP server needed.
+1. **Local GGUF in ``models/`` + ``llama_cpp`` installed** — in-process
+   runtime via ``Llama(model_path=...)``; no external server needed.
+2. **Apple Silicon + mlx-lm server reachable** — HTTP via
+   ``http://127.0.0.1:8080/v1``.
 3. **Any other reachable OpenAI-compatible HTTP server** as a fallback.
 
 Splash screen
@@ -44,6 +42,7 @@ import logging
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -56,19 +55,18 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# Defaults — tuned for Apple Silicon via mlx-lm
+# Defaults — the model itself is discovered in ``models/`` at run time
 # ---------------------------------------------------------------------------
 
 # mlx-lm default server port (see: ``python -m mlx_lm server --help``)
 DEFAULT_BASE_URL = "http://127.0.0.1:8080/v1"
 DEFAULT_MLX_PORT = 8080
-DEFAULT_MODEL = "SmolLM2-360M-Instruct-Q4_K_M.gguf"
-# In-process GGUF model (used by llama-cpp-python / GGUF runtime)
-DEFAULT_GGUF_REPO = "bartowski/SmolLM2-360M-Instruct-GGUF"
-DEFAULT_GGUF_FILE_PATTERN = "SmolLM2-360M-Instruct-Q4_K_M.gguf"
 DEFAULT_TIMEOUT = 15.0
 DEFAULT_TEMPERATURE = 0.3
 DEFAULT_MAX_TOKENS = 1024
+
+# Format priority for deterministic sorting
+_MODEL_FORMAT_PRIORITY = {"gguf": 0, "bin": 1, "safetensors": 2}
 
 # ---------------------------------------------------------------------------
 # Backend detection & Model Discovery
@@ -88,6 +86,8 @@ def list_local_models(models_dir: Optional[str | Path] = None) -> list[dict[str,
     """Discover and list all available model files in the models directory.
 
     Scans for .gguf, .bin, .safetensors and returns metadata for each model.
+    The directory is read on every call, so moving files in and out of
+    ``models/`` changes the result without restarting the process.
     """
     target_dir = Path(models_dir).resolve() if models_dir is not None else get_models_directory()
     if not target_dir.is_dir():
@@ -98,59 +98,78 @@ def list_local_models(models_dir: Optional[str | Path] = None) -> list[dict[str,
         for path in target_dir.glob(ext):
             if path.is_file():
                 size_mb = round(path.stat().st_size / (1024 * 1024), 2)
-                is_default = DEFAULT_GGUF_FILE_PATTERN.lower() in path.name.lower()
                 models.append({
                     "name": path.stem,
                     "filename": path.name,
                     "path": str(path),
                     "size_mb": size_mb,
                     "format": path.suffix.lstrip(".").lower(),
-                    "is_default": is_default,
                 })
-    # Sort default first, then alphabetically
-    models.sort(key=lambda m: (not m["is_default"], m["name"].lower()))
+    models.sort(key=lambda m: (_MODEL_FORMAT_PRIORITY.get(m["format"], 99), m["name"].lower()))
     return models
+
+
+def select_local_model(
+    model_identifier: Optional[str | Path] = None,
+    models_dir: Optional[str | Path] = None,
+) -> Optional[dict[str, Any]]:
+    """Select a model from the ``models/`` directory at run time.
+
+    Selection order:
+      1. An identifier that points to a file inside the models directory.
+      2. An exact filename/stem match against the discovered files.
+      3. A partial filename/stem match against the discovered files.
+      4. The first discovered model (deterministic order).
+
+    Paths outside the models directory are never returned: an external path
+    is reduced to its basename and only matched against locally discovered
+    files.  ``None`` is returned when the directory holds no model.
+    """
+    target_dir = Path(models_dir).resolve() if models_dir is not None else get_models_directory()
+    available = list_local_models(target_dir)
+
+    if model_identifier:
+        candidate = Path(str(model_identifier)).expanduser()
+        if candidate.is_file():
+            resolved = candidate.resolve()
+            if resolved.parent == target_dir:
+                for model in available:
+                    if Path(model["path"]) == resolved:
+                        return model
+        name = candidate.name.lower()
+        stem = candidate.stem.lower()
+        for model in available:
+            if model["filename"].lower() == name or model["name"].lower() == stem:
+                return model
+        if name:
+            for model in available:
+                if name in model["filename"].lower() or stem in model["name"].lower():
+                    return model
+    return available[0] if available else None
 
 
 def resolve_local_model_path(
     model_identifier: Optional[str | Path] = None,
     models_dir: Optional[str | Path] = None,
 ) -> Optional[Path]:
-    """Resolve a model name, filename, or explicit path to an existing model file.
+    """Resolve a model name, filename, or in-directory path to a local file.
 
-    Priority:
-      1. Direct path if it exists on disk.
-      2. Exact filename match in models/ directory.
-      3. Partial / stem name match in models/ directory.
-      4. Default model or first available model in models/.
+    Delegates to :func:`select_local_model`; never returns a file outside the
+    models directory and never falls back to a compiled-in model name.
     """
-    target_dir = Path(models_dir).resolve() if models_dir is not None else get_models_directory()
+    choice = select_local_model(model_identifier, models_dir)
+    return Path(choice["path"]) if choice else None
 
-    if model_identifier is not None:
-        p = Path(model_identifier)
-        if p.is_file():
-            return p.resolve()
-        # Check inside models_dir
-        candidate = target_dir / model_identifier
-        if candidate.is_file():
-            return candidate.resolve()
 
-        # Search for stem/prefix match
-        ident_clean = str(model_identifier).strip().lower()
-        if target_dir.is_dir():
-            for f in target_dir.iterdir():
-                if f.is_file() and (ident_clean in f.name.lower() or ident_clean in f.stem.lower()):
-                    return f.resolve()
+def active_local_model_name(models_dir: Optional[str | Path] = None) -> str:
+    """Return the filename of the model currently discovered in ``models/``, or ``""``."""
+    choice = select_local_model(None, models_dir)
+    return str(choice["filename"]) if choice else ""
 
-    # Fallback: prefer the exact DEFAULT_GGUF_FILE_PATTERN, then is_default, then first available
-    available = list_local_models(target_dir)
-    if available:
-        default_exact = target_dir / DEFAULT_GGUF_FILE_PATTERN
-        if default_exact.is_file():
-            return default_exact.resolve()
-        # list_local_models already sorts is_default first
-        return Path(available[0]["path"])
-    return None
+
+def active_local_model_label(models_dir: Optional[str | Path] = None) -> str:
+    """Return a human-readable label for the model discovered in ``models/``."""
+    return active_local_model_name(models_dir) or "no local model in models/"
 
 
 def is_apple_silicon() -> bool:
@@ -213,22 +232,32 @@ def auto_backend_status() -> Dict[str, Any]:
             if probe_openai_models(url, timeout=0.3).ready:
                 discovered_url = url
                 break
-
-    preferred = "mlx-lm" if apple else ("llama-cpp-python" if llama_ok else "http-fallback")
-    auto_start = (
-        "python -m mlx_lm server "
-        f"--model {DEFAULT_MODEL} --port {DEFAULT_MLX_PORT}"
-        if (apple and mlx_ok) else None
-    )
+    # The runtime model decides the preferred backend; nothing is hard-coded.
+    active_choice = select_local_model()
+    active_model = str(active_choice["filename"]) if active_choice else ""
+    active_format = str(active_choice["format"]) if active_choice else ""
+    if active_model and active_format == "gguf" and llama_ok:
+        preferred = "llama-cpp-python"
+    elif active_model and active_format != "gguf" and apple and mlx_ok:
+        preferred = "mlx-lm"
+    elif active_model and llama_ok:
+        preferred = "llama-cpp-python"
+    else:
+        preferred = "http-fallback"
+    auto_start = None
+    if preferred == "mlx-lm" and active_choice is not None:
+        auto_start = (
+            "python -m mlx_lm server "
+            f"--model {shlex.quote(str(active_choice['path']))} --port {DEFAULT_MLX_PORT}"
+        )
     return {
         "apple_silicon": apple,
         "mlx_available": mlx_ok,
         "llama_cpp_available": llama_ok,
         "preferred_backend": preferred,
         "preferred_endpoint": discovered_url,
-        "preferred_model": DEFAULT_MODEL,
-        "in_process_gguf_repo": DEFAULT_GGUF_REPO,
-        "in_process_gguf_filename": DEFAULT_GGUF_FILE_PATTERN,
+        "preferred_model": active_model,
+        "in_process_gguf_path": str(active_choice["path"]) if active_choice else "",
         "auto_start_command": auto_start,
     }
 
@@ -267,7 +296,7 @@ def terminate_local_server(port: int = DEFAULT_MLX_PORT, timeout_sec: float = 3.
 
 
 def ensure_mlx_server_running(base_url: str = DEFAULT_BASE_URL,
-                              model: str = DEFAULT_MODEL,
+                              model: Optional[str] = None,
                               port: int = DEFAULT_MLX_PORT,
                               start_if_missing: bool = False) -> bool:
     """Probe the local server.  Optionally launch mlx-lm.server in the
@@ -280,10 +309,12 @@ def ensure_mlx_server_running(base_url: str = DEFAULT_BASE_URL,
 
     if probe_openai_models(base_url, timeout=0.75).ready:
         return True
-    if not (start_if_missing and is_apple_silicon() and mlx_runtime_available()):
+    # Resolve model at run time; mlx-lm cannot serve GGUF directly
+    choice = select_local_model(model)
+    if not (start_if_missing and is_apple_silicon() and mlx_runtime_available()
+            and choice is not None and choice["format"] != "gguf"):
         return False
-    # Try to launch in background using the modern `mlx_lm server` CLI
-    cmd = [sys.executable, "-m", "mlx_lm", "server", "--model", model, "--port", str(port)]
+    cmd = [sys.executable, "-m", "mlx_lm", "server", "--model", shlex.quote(str(choice["path"])), "--port", str(port)]
     if shutil.which("nohup") is not None:
         subprocess.Popen(
             ["nohup"] + cmd,
@@ -440,15 +471,15 @@ class LocalLLMClient:
     """Uniform LLM client for EmoPyLab algorithms.
 
     Backend selection (highest priority first):
-      1. **Apple Silicon + mlx-lm server reachable**:
-         uses the HTTP OpenAI-compatible endpoint at ``DEFAULT_BASE_URL``
-         (``localhost:8080/v1``).  This is the canonical Apple Silicon
-         stack (mlx-lm serves ``Qwen2.5-0.5B-Instruct-4bit``).
-      2. **Non-Apple-Silicon + ``llama-cpp-python`` installed**:
-         uses the in-process GGUF runtime (``Llama.from_pretrained``) so
-         no external HTTP server is needed on Windows / Linux / Intel macOS.
-      3. **Any other reachable OpenAI-compatible HTTP server** as a final
-         fallback (LM Studio, llama.cpp server, vLLM, etc.).
+      1. **Explicit HTTP endpoint** (base_url or ``EMOPYLAB_LLM_URL``) reachable
+         and serving models.
+      2. **Local model in ``models/`` + ``llama_cpp`` available** — in-process
+         GGUF runtime via ``Llama(model_path=...)``.
+      3. **Any other reachable OpenAI-compatible HTTP server** as a fallback.
+
+    The model is discovered at run time from ``models/``; no file name is
+    compiled into this code.  Dropping a new archive in that directory
+    switches the default for every caller without a code change.
 
     Callers should share a single ``LocalLLMClient`` instance to amortize
     connection setup.
@@ -456,7 +487,7 @@ class LocalLLMClient:
 
     def __init__(self,
                  base_url: Optional[str] = None,
-                 model: str = DEFAULT_MODEL,
+                 model: Optional[str] = None,
                  model_name: Optional[str] = None,
                  timeout: float = DEFAULT_TIMEOUT,
                  temperature: float = DEFAULT_TEMPERATURE,
@@ -465,8 +496,6 @@ class LocalLLMClient:
                  use_inprocess_if_available: bool = True,
                  force_inprocess: bool = False,
                  model_path: Optional[str | Path] = None,
-                 gguf_repo: str = DEFAULT_GGUF_REPO,
-                 gguf_filename: str = DEFAULT_GGUF_FILE_PATTERN,
                  gguf_n_ctx: int = 512,
                  gguf_n_threads: Optional[int] = None,
                  extra_body: Optional[Dict[str, Any]] = None,
@@ -506,7 +535,6 @@ class LocalLLMClient:
                 and self.backend_info.get("preferred_endpoint")):
             target_url = str(self.backend_info["preferred_endpoint"])
         self.base_url = _clean_url(target_url) or DEFAULT_BASE_URL
-        self.model = str(model)
         self.timeout = float(timeout)
         self.temperature = float(max(0.0, min(temperature, 1.0)))
         self.max_tokens = int(max_tokens)
@@ -518,23 +546,31 @@ class LocalLLMClient:
             "status": "not_called",
             "detail": "",
             "latency_ms": 0.0,
-            "model": self.model,
+            "model": "",
             "backend": "unresolved",
         }
-        self.gguf_repo = gguf_repo
-        self.gguf_filename = gguf_filename
         self.gguf_n_ctx = int(gguf_n_ctx)
         self.gguf_n_threads = _resolve_gguf_threads(gguf_n_threads)
-        self._inprocess: Any = None  # type: ignore[var-annotated]
+        self._inprocess: Any = None
 
-        # Dynamic local model resolution from models/ directory
-        target_model_id = model_path or model_name or os.environ.get("EMOPYLAB_LLM_MODEL")
+        # Dynamic local model resolution from models/ directory at this call time
+        target_model_id = model_path or model_name or model or os.environ.get("EMOPYLAB_LLM_MODEL")
         local_gguf_path = resolve_local_model_path(target_model_id)
+        requested_model = str(model or model_name or "").strip()
+        explicit_http = bool(operator_http_ready or clean_base is not None)
+        if local_gguf_path is not None and not explicit_http:
+            self.model = local_gguf_path.name
+        else:
+            self.model = requested_model
+
         if self.force_inprocess:
+            if local_gguf_path is None or not local_gguf_path.is_file():
+                raise FileNotFoundError("Local GGUF model not found in models/")
             self._inprocess = _load_inprocess_llama(
                 local_gguf_path, self.gguf_n_ctx, self.gguf_n_threads
             )
             self._resolved_model = str(local_gguf_path)
+            self.last_call_status["model"] = self.model
             return
 
         _local_gguf_ready = (
@@ -544,7 +580,6 @@ class LocalLLMClient:
         )
         if (
             not operator_http_ready
-            and clean_base is None
             and _local_gguf_ready
             and use_inprocess_if_available
             and llama_cpp_python_available()
@@ -561,31 +596,13 @@ class LocalLLMClient:
                     exc,
                 )
                 self._inprocess = None
-        elif (
-            not operator_http_ready
-            and use_inprocess_if_available
-            and llama_cpp_python_available()
-        ):
-            # Explicit URL unreachable: fall back to in-process only when local GGUF is ready.
-            probe = probe_openai_models(self.base_url, timeout=0.3)
-            if not probe.ready and _local_gguf_ready:
-                try:
-                    self._inprocess = _load_inprocess_llama(
-                        local_gguf_path, self.gguf_n_ctx, self.gguf_n_threads
-                    )
-                    logger.info("LocalLLMClient: in-process GGUF fallback from %s", local_gguf_path)
-                except Exception as exc:
-                    logger.warning(
-                        "Failed to load in-process GGUF (%s); LocalLLMClient will use HTTP.",
-                        exc,
-                    )
-                    self._inprocess = None
+        self.last_call_status["model"] = self.model
         if auto_start and is_apple_silicon() and self._inprocess is None and not operator_http_ready:
-            ensure_mlx_server_running(self.base_url, self.model, auto_start=True)
+            ensure_mlx_server_running(self.base_url, self.model, start_if_missing=True)
         if self._inprocess is None:
             self._resolved_model = self._resolve_model_id()
         elif self._resolved_model is None:
-            self._resolved_model = str(local_gguf_path) if _local_gguf_ready else f"{self.gguf_repo}::{self.gguf_filename}"
+            self._resolved_model = str(local_gguf_path) if _local_gguf_ready else self.model
 
     @property
     def backend_name(self) -> str:
@@ -596,15 +613,7 @@ class LocalLLMClient:
         return "http (OpenAI-compatible)"
 
     def _resolve_model_id(self) -> str:
-        """Return the best available model id from /models, or our default.
-
-        Resolution order:
-          1. exact configured model id if available
-          2. basename or stem match against configured ``self.model``
-          3. any id containing 'qwen', 'smollm', or 'smol'
-          4. first id
-          5. configured model as fallback
-        """
+        """Return the best available model id from an HTTP server, or our model name."""
         import urllib.request
         import urllib.error
         url = self.base_url.rstrip("/") + "/models"
@@ -612,17 +621,14 @@ class LocalLLMClient:
             with urllib.request.urlopen(url, timeout=2.0) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             ids = [m.get("id") for m in data.get("data", []) if m.get("id")]
-            if self.model in ids:
+            if self.model and self.model in ids:
                 return self.model
-            model_name = Path(self.model).name.lower()
-            model_stem = Path(self.model).stem.lower()
-            for mid in ids:
-                mid_low = mid.lower()
-                if (model_name and model_name in mid_low) or (model_stem and model_stem in mid_low):
-                    return mid
-            for needle in ("qwen", "smollm", "smol"):
+            if self.model:
+                model_name = Path(self.model).name.lower()
+                model_stem = Path(self.model).stem.lower()
                 for mid in ids:
-                    if needle in mid.lower():
+                    mid_low = mid.lower()
+                    if (model_name and model_name in mid_low) or (model_stem and model_stem in mid_low):
                         return mid
             if ids:
                 return ids[0]

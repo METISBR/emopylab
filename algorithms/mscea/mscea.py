@@ -117,6 +117,10 @@ class MSCEA(LoopAlgorithm):
         self.asc2 = 0
         self.arch = archive(Population.merge(self.P1, self.P2), N)
 
+    def finish(self):
+        if len(self.arch):
+            self.pop = self.arch
+
     def step(self):
         N, rng, cp, pr = self.N, self.rng, self.cp, self.problem
         G = int(np.ceil(self.max_FE / N))
@@ -143,5 +147,3 @@ class MSCEA(LoopAlgorithm):
         _, uni = np.unique(objs(arch), axis=0, return_index=True)
         self.arch = archive(arch[uni], N)
         self.pop = self.P1
-        if self.FE >= self.max_FE and len(self.arch):
-            self.pop = self.arch

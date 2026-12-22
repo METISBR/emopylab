@@ -1,21 +1,32 @@
 from __future__ import annotations
 
+import importlib.util
 import math
 from typing import Any, Sequence
 
 import numpy as np
 
+# ``scipy.stats`` takes most of a second to load, so only its presence is checked here; the first test imports it.
 try:
-    from scipy.stats import friedmanchisquare as _scipy_friedmanchisquare
-    from scipy.stats import wilcoxon as _scipy_wilcoxon
-
+    if importlib.util.find_spec("scipy.stats") is None:
+        raise ImportError("No module named 'scipy.stats'")
     SCIPY_STATS_AVAILABLE = True
     SCIPY_STATS_ERROR = ""
 except Exception as exc:  # noqa: BLE001
-    _scipy_friedmanchisquare = None
-    _scipy_wilcoxon = None
     SCIPY_STATS_AVAILABLE = False
     SCIPY_STATS_ERROR = str(exc)
+
+
+def _scipy_wilcoxon(*args: Any, **kwargs: Any) -> Any:
+    from scipy.stats import wilcoxon
+
+    return wilcoxon(*args, **kwargs)
+
+
+def _scipy_friedmanchisquare(*args: Any, **kwargs: Any) -> Any:
+    from scipy.stats import friedmanchisquare
+
+    return friedmanchisquare(*args, **kwargs)
 
 
 def _float_or_nan(value: Any) -> float:
@@ -138,7 +149,7 @@ def run_wilcoxon(
         result["decision"] = "="
         return result
 
-    if not SCIPY_STATS_AVAILABLE or _scipy_wilcoxon is None:
+    if not SCIPY_STATS_AVAILABLE:
         result["error"] = "scipy is not available."
         return result
 
@@ -230,7 +241,7 @@ def run_friedman(
     if denom > 0:
         result["kendall_w"] = float(12.0 * np.sum(centered * centered) / denom)
 
-    if not SCIPY_STATS_AVAILABLE or _scipy_friedmanchisquare is None:
+    if not SCIPY_STATS_AVAILABLE:
         result["error"] = "scipy is not available."
         result["decisions"] = ["="] * n_algorithms
         return result

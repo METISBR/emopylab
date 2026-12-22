@@ -7,13 +7,6 @@ from core.operator import fallback_rng
 from core.sampling import Sampling
 from util import default_random_state
 
-try:
-    from scipy.stats import qmc
-    _HAS_SCIPY_QMC = True
-except Exception:
-    qmc = None
-    _HAS_SCIPY_QMC = False
-
 
 def _latin_hypercube_numpy(
     n_samples: int,
@@ -87,17 +80,18 @@ class LatinHypercubeSampling(Sampling):
             rng = fallback_rng()
 
         X = None
-        if _HAS_SCIPY_QMC:
-            try:
-                sampler = qmc.LatinHypercube(
-                    d=n_var,
-                    scramble=self.scramble,
-                    optimization=self.optimization,
-                    seed=rng,
-                )
-                X = sampler.random(n=n_samples)
-            except Exception:
-                X = None
+        try:
+            from scipy.stats import qmc  # slow to load: only when a sample is drawn
+
+            sampler = qmc.LatinHypercube(
+                d=n_var,
+                scramble=self.scramble,
+                optimization=self.optimization,
+                seed=rng,
+            )
+            X = sampler.random(n=n_samples)
+        except Exception:
+            X = None
 
         if X is None:
             X = _latin_hypercube_numpy(n_samples, n_var, self.scramble, rng)

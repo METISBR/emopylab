@@ -62,7 +62,7 @@ _CFG = {
     3: dict(m_default=3, obj="convex", h="ackley", c2=0.5, theta=None),
     4: dict(m_default=3, obj="mixed", h="griewank", c2=0.75, theta=None),
     5: dict(m_default=3, obj="convex", h="rosen", c2=None, theta="max_quarter"),
-    6: dict(m_default=3, obj="convex", h="sphere", c2=0.25, theta="max_quarter"),
+    6: dict(m_default=3, obj="mixed", h="sphere", c2=0.25, theta="max_quarter"),
     7: dict(m_default=3, obj="linear", h="griewank", c2=0.5, theta="max_quarter"),
     8: dict(m_default=3, obj="concave", h="ackley", c2=0.75, theta="max_quarter"),
     9: dict(m_default=3, obj="mixed", h="ackley", c2=None, theta="min_quarter"),
@@ -143,7 +143,7 @@ class _BaseZXHCF(Problem):
         raise RuntimeError(f"Unknown h-function: {cfg}")
 
     def _theta(self, x_head: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        sx = np.cumsum(x_head**2, axis=1)[:, ::-1]
+        sx = np.cumsum(x_head[:, ::-1] ** 2, axis=1)[:, ::-1]  # sx[i] = x[i]^2 + ... + x[M-1]^2
         if self.n_obj <= 1:
             return sx, np.zeros((x_head.shape[0], 0), dtype=float)
         theta = 2.0 / np.pi * np.arctan(np.sqrt(sx[:, 1:]) / np.maximum(x_head[:, : self.n_obj - 1], 1e-30))

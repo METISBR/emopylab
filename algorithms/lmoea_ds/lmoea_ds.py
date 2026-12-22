@@ -211,10 +211,17 @@ class LMOEADS(LoopAlgorithm):
             off[t] = off[t] + span[t] * (1 - (2 * (1 - miu[t]) + 2 * (miu[t] - 0.5) * (1 - (upper[t] - off[t]) / span[t]) ** 21) ** (1 / 21))
         return np.minimum(np.maximum(off, lower), upper)
 
+    guide = None
+
+    def finish(self):
+        if self.guide is not None:          # the budget ended after the directed sampling, the costliest part of a step
+            self.pop = self._select(Population.merge(self.pop, self.guide))
+
     def step(self):
         pop = self.pop
-        guide = self._directed_sampling(pop)
+        guide = self.guide = self._directed_sampling(pop)
         off = self.evaluate(_unique_rows(self._ga_once(decs(pop), decs(guide))))
         pop = self._select(Population.merge(pop, guide, off))
         off = self.evaluate(_unique_rows(self._ga_twice(decs(pop))))
         self.pop = self._select(Population.merge(pop, off))
+        self.guide = None

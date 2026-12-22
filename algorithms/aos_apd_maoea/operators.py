@@ -191,7 +191,7 @@ def llm_de(X_pop: np.ndarray,
             fn_denom = np.maximum(F_arr.max(axis=0) - fn_min, 1e-12)
             fn = (F_arr - fn_min) / fn_denom
             sq_dists = np.sum((fn[:, None, :] - fn[None, :, :]) ** 2, axis=2)
-            k_nb = min(n_pop, max(4, n_pop // 4))
+            k_nb = min(n_pop, max(6, n_pop // 2))
             neighbors = np.argsort(sq_dists, axis=1)[:, :k_nb]
         except Exception:
             use_niche_de = False
