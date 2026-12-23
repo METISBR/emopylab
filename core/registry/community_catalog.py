@@ -7,6 +7,7 @@ The mapping is the counting rule behind the figure "community algorithms" report
 from __future__ import annotations
 
 COMMUNITY_ALGORITHMS: dict[str, str] = {
+    "a2_nsga_iii": "A2-NSGA-III",
     "a_nsga_iii": "A-NSGA-III",
     "ab_saea": "AB-SAEA",
     "ac_mmea": "AC-MMEA",
@@ -220,6 +221,7 @@ COMMUNITY_ALGORITHMS: dict[str, str] = {
     "nsga_ii_dti": "NSGA-II-DTI",
     "nsga_ii_sdr": "NSGA-II-SDR",
     "nsgaiii_ehvi": "NSGAIII-EHVI",
+    "nsgaiii_ur": "NSGA-III-UR",
     "nsls": "NSLS",
     "nucea": "NUCEA",
     "one_by_one_ea": "one-by-one EA",
@@ -279,6 +281,7 @@ COMMUNITY_ALGORITHMS: dict[str, str] = {
     "tdea_cpbi": "tDEA-CPBI",
     "tea": "TEA",
     "telso": "TELSO",
+    "theta_nsga_iii": "theta-NSGA-III",
     "tige_2": "TiGE-2",
     "top": "ToP",
     "tpcmao": "TPCMaO",
@@ -287,6 +290,7 @@ COMMUNITY_ALGORITHMS: dict[str, str] = {
     "ts_sparseea": "TS-SparseEA",
     "tsti": "TSTI",
     "two_arch2": "Two_Arch2",
+    "u_nsga_iii": "U-NSGA-III",
     "urcmo": "URCMO",
     "vaea": "VaEA",
     "wasf_ga": "WASF-GA",

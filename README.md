@@ -35,7 +35,7 @@ If you utilize **EmoPyLab** in your scientific research, algorithms, or benchmar
 ## Changelog & Release Notes
 
 ### [v1.0.10] — 2026-12-22
-Internal optimization adjustments. Do not mix results of earlier releases in the same comparison.
+Internal optimization adjustments. New algorithms: U-NSGA-III, A2-NSGA-III, theta-NSGA-III and NSGA-III-UR. Do not mix results of earlier releases in the same comparison.
 
 
 ### [v1.0.9] — 2026-12-11
@@ -60,7 +60,7 @@ Release that accompanies the revised manuscript (*Swarm and Evolutionary Computa
 * **Hypervolume dispatch**: exact up to $M \le 5$, Fast-MC from $M \ge 6$, in the normalized space whenever the true front is known.
 * **Non-dominated sorting**: compiled ENS-BS and first-front kernels (`core/nds/ens.py`) that return the same fronts as the interpreted reference kernel, which stays available as `efficient_non_dominated_sort_reference`; the optimum is filtered once per generation instead of twice.
 * **Sandbox of the formulation assistant**: file I/O through NumPy, dunder-attribute traversal, run-time `getattr` of blocked names and imports outside `numpy`, `jax`, `math`, `typing`, `core.problem`, `core.tensor`, `problems` and `metrics` are rejected.
-* **Language model scope**: the local language model is used by the problem-formulation assistant only. MaACO and TC-MaOEA no longer contain a language-model hook; MaACO adapts its operators with a deterministic rule-based policy and follows the seed of the run.
+* **Language model scope**: the local language model is used by the problem-formulation assistant only. MaACO no longer contains a language-model hook; it adapts its operators with a deterministic rule-based policy and follows the seed of the run.
 * **Telemetry**: live window of the last 100 front checkpoints with older ones streamed to a gzip archive; run history stored as append-only gzip JSON lines (`core/execution/telemetry.py`).
 * **Catalog**: one counting rule for every catalog figure (`core.registry.taxonomy.catalog_counts`); every listed entry can be run by its listed name.
 * **Dependencies**: JAX and Plotly are optional (extras `jax` and `gui`).
@@ -76,7 +76,7 @@ Release that accompanies the revised manuscript (*Swarm and Evolutionary Computa
 ### [v1.0.6] — 2026-09-21
 * **Unified WebGL Visualization (Plotly Engine)**: Replaced legacy plotting (`QChartView` and `Q3DScatter`) with a unified hardware-accelerated Plotly WebGL architecture (`PlotlyWidget`). Seamlessly renders 2D Pareto fronts, 3D interactive manifolds ($M=3$), and Many-Objective Parallel Coordinates ($M > 3$) with 360° orbital rotation, pan, and focal zoom across macOS (Metal), Windows, and Linux.
 * **Direct MCDM Click-to-Select**: Integrated bidirectional `QWebChannel` communication allowing users to click directly on Pareto front solutions in the WebGL plot to inspect and trigger MCDM decision support.
-* **Algorithmic Hardening (RVEA-a, TC-MaOEA, MaACO, DEA-GNG)**: Added canonical implementation of RVEA-a (reference vector adaptation for irregular/degenerate Pareto fronts); enhanced TC-MaOEA with spectral damping and topological neighborhood coupling; added localized niche DE to MaACO; optimized Growing Neural Gas updates in DEA-GNG to linear time.
+* **Algorithmic Hardening (RVEA-a, MaACO, DEA-GNG)**: Added canonical implementation of RVEA-a (reference vector adaptation for irregular/degenerate Pareto fronts); added localized niche DE to MaACO; optimized Growing Neural Gas updates in DEA-GNG to linear time.
 * **Hardware & Acceleration Tuning**: Pre-warmed compiled MLX kernels (`@mx.compile`) on Apple Silicon eliminating first-generation JIT delay; refined Torch $\Delta p$ metric formulation; dynamic Das-Dennis partition scaling preventing reference vector explosion in many-objective regimes ($M \ge 4$).
 * **Local LLM Formulation**: The local engine discovers the model file in `models/` at run time (no fixed name), with strict port isolation and in-process GGUF execution.
 * **Python 3.14 & Stack Modernization**: Full compatibility with Python 3.14, updated dependency bounds for NumPy 2.x and Numba 0.67+.
@@ -89,7 +89,7 @@ Release that accompanies the revised manuscript (*Swarm and Evolutionary Computa
 ### [v1.0.3] — 2026-09-07
 * **Hardware Tensor Engine Hardening**: Full native acceleration across Apple Silicon (Metal/MPS, MLX with `@mx.compile`), NVIDIA CUDA (LNCC Santos Dumont Supercomputer), and AMD ROCm.
 * **On-Device RNG & Vectorized Operators**: Replaced CPU host random generation with on-device tensor PRNGs in SBX and Polynomial Mutation, eliminating host-device synchronization ping-pong.
-* **Boolean Matrix NDS with CDP**: Integrated bitwise Boolean Matrix Non-Dominated Sorting and Deb's Constrained Dominance Principle directly into tensor-accelerated survival operators (`NSGA2`, `NSGA3`, `TC-MaOEA`).
+* **Boolean Matrix NDS with CDP**: Integrated bitwise Boolean Matrix Non-Dominated Sorting and Deb's Constrained Dominance Principle directly into tensor-accelerated survival operators (`NSGA2`, `NSGA3`).
 * **Cross-Platform HPC PyTorch Metrics**: Introduced `metrics/community_metrics_Torch.py` and unified `MetricEvaluator` adaptive hardware dispatch for high-throughput cluster execution.
 * **IPC & Memory Optimization**: Eliminated object-inflation `.tolist()` serialization across multiprocessing workers, passing contiguous memory buffers.
 
@@ -403,8 +403,8 @@ corrected decision symbol. `analyze_campaign()` in `core.analysis.stat_tests` re
 
 ## Algorithm & Problem Catalog Taxonomy
 
-Release 1.0.10 holds 321 catalog entries under `algorithms/` and 586 benchmark problem classes. Of the 321 entries,
-285 implement algorithms published by the scientific community, each citing its original article
+Release 1.0.10 holds 323 catalog entries under `algorithms/` and 586 benchmark problem classes. Of the 323 entries,
+289 implement algorithms published by the scientific community, each citing its original article
 (`core/registry/community_catalog.py` lists them with their usual names), 32 belong to the MOEA/D family, and one
 (`community_utils`) is the package of utilities those adaptations share.
 
@@ -420,7 +420,7 @@ emopylab list --category taxonomy
 ```
 
 ### Architectural Tiers:
-* **Tier 1 (Native Full Implementations):** architectures developed in the project (e.g., GCS-MaOEA, GASDE, SAGE-MOEA, SSW, AOS-APD-MaOEA, TC-MaOEA).
+* **Tier 1 (Native Full Implementations):** architectures developed in the project (e.g., GCS-MaOEA, GASDE, SAGE-MOEA, SSW, AOS-APD-MaOEA).
 * **Tier 2 (Literature Adapters):** published algorithms exposed through the common `Algorithm` lifecycle (NSGA-II, NSGA-III, MOEA/D, RVEA, SMS-EMOA, HypE, Two-Arch2, ...).
 
 **AOS-APD-MaOEA** is listed as `aos_apd_maoea` on the CLI and exported as `AOSAPDMaOEA` from
