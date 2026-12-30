@@ -23,6 +23,8 @@ class ConstraintConfig(TypedDict, total=False):
     pow: Optional[float]
     func: Callable[[np.ndarray], object]
 
+_MISSING = object()
+
 
 class IndividualConfig(TypedDict, total=False):
     cache: bool
@@ -301,7 +303,7 @@ class Individual:
             self.set(k, v)
 
     def set(self, key: str, value: object) -> Individual:
-        if hasattr(self, key):
+        if hasattr(type(self), key) or hasattr(self, key):  # the class first: reading a property may compute it
             setattr(self, key, value)
         else:
             self.data[key] = value
@@ -312,14 +314,12 @@ class Individual:
         for key in keys:
             if key in ("feasible", "FEAS"):
                 v = self.FEAS
-            elif hasattr(self, key):
-                v = getattr(self, key)
-            elif hasattr(self, "_" + key):
-                v = getattr(self, "_" + key)
-            elif key in self.data:
-                v = self.data[key]
             else:
-                v = None
+                v = getattr(self, key, _MISSING)
+                if v is _MISSING:
+                    v = getattr(self, "_" + key, _MISSING)
+                if v is _MISSING:
+                    v = self.data.get(key)
             ret.append(v)
 
         if len(ret) == 1:
@@ -353,6 +353,8 @@ def calc_cv(
         G = np.array([])
     if H is None:
         H = np.array([])
+    if len(G) == 0 and len(H) == 0:
+        return np.array([0.0])
     if config is None:
         config = Individual.default_config()
 

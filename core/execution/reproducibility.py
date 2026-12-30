@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.abc
+import importlib.util
 import json
 import re
+import sys
 from datetime import datetime
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 import numpy as np
 
@@ -33,26 +36,68 @@ def seed_all_hardware_backends(seed: int) -> None:
     # 1. NumPy CPU PRNG
     np.random.seed(seed_val)
 
-    # 2. PyTorch (CUDA / ROCm / MPS / CPU)
-    try:
-        import torch
-        torch.manual_seed(seed_val)
-        if torch.cuda.is_available():
-            torch.cuda.manual_seed_all(seed_val)
-        if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-            try:
-                torch.mps.manual_seed(seed_val)
-            except Exception:
-                pass
-    except Exception:
-        pass
+    # 2. PyTorch and Apple MLX: seeded now when they are loaded, otherwise at the moment they are first imported.
+    # Loading them only to set a seed costs about 1 s and 250 MB in a run that stays on the CPU.
+    _ON_IMPORT.arm({"torch": lambda: _seed_torch(seed_val), "mlx.core": lambda: _seed_mlx(seed_val)})
 
-    # 3. Apple MLX
-    try:
-        import mlx.core as mx
-        mx.random.seed(seed_val)
-    except Exception:
-        pass
+
+def _seed_torch(seed_val: int) -> None:
+    """PyTorch on CUDA / ROCm / MPS / CPU."""
+    import torch
+
+    torch.manual_seed(seed_val)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed_val)
+    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        torch.mps.manual_seed(seed_val)
+
+
+def _seed_mlx(seed_val: int) -> None:
+    import mlx.core as mx
+
+    mx.random.seed(seed_val)
+
+
+class _OnImport(importlib.abc.MetaPathFinder):
+    """Runs an action right after a module is imported for the first time, or at once if it is already loaded."""
+
+    def __init__(self) -> None:
+        self.actions: dict[str, Callable[[], None]] = {}
+
+    def arm(self, actions: dict[str, Callable[[], None]]) -> None:
+        if self not in sys.meta_path:
+            sys.meta_path.insert(0, self)
+        for name, action in actions.items():
+            if name in sys.modules:
+                self._run(action)
+            else:
+                self.actions[name] = action
+
+    @staticmethod
+    def _run(action: Callable[[], None]) -> None:
+        try:
+            action()
+        except Exception:  # noqa: BLE001 - a backend that cannot be seeded must not stop a run
+            pass
+
+    def find_spec(self, fullname: str, path: Any = None, target: Any = None) -> Any:
+        action = self.actions.pop(fullname, None)
+        if action is None:
+            return None
+        spec = importlib.util.find_spec(fullname)
+        if spec is None or spec.loader is None:
+            return spec
+        execute = spec.loader.exec_module
+
+        def exec_module(module: Any) -> None:
+            execute(module)
+            self._run(action)
+
+        spec.loader.exec_module = exec_module  # type: ignore[method-assign]
+        return spec
+
+
+_ON_IMPORT = _OnImport()
 
 
 

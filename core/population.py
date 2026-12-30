@@ -4,6 +4,8 @@ Standalone implementation of Population (EmoPyLab 2026).
 
 from __future__ import annotations
 
+from operator import attrgetter
+
 import numpy as np
 from typing import Any, Literal, Optional, Union
 
@@ -34,7 +36,7 @@ class Population(np.ndarray):
         return all([ind.has(key) for ind in self])
 
     def collect(self, func, to_numpy: bool = True):
-        val = [func(self[i]) for i in range(len(self))]
+        val = [func(ind) for ind in np.asarray(self).tolist()]
         if to_numpy:
             val = np.array(val)
         return val
@@ -48,6 +50,7 @@ class Population(np.ndarray):
             return self
 
         kwargs = interleaving_args(*args, kwargs=kwargs)
+        members = np.asarray(self).tolist()
 
         for key, values in kwargs.items():
             is_iterable = hasattr(values, "__len__") and not isinstance(values, str)
@@ -58,7 +61,7 @@ class Population(np.ndarray):
                     f"and population size ({len(self)}) do not match!"
                 )
 
-            for i in range(len(self)):
+            for i, member in enumerate(members):
                 val = values[i] if is_iterable else values
 
                 if isinstance(val, np.ndarray) and not val.flags["OWNDATA"]:
@@ -70,16 +73,20 @@ class Population(np.ndarray):
                     if val.ndim == 0:
                         val = np.array([val])
 
-                self[i].set(key, val)
+                member.set(key, val)
 
         return self
 
     def get(self, *args, to_numpy: bool = True, **kwargs):
-        val = {c: [] for c in args}
-
-        for i in range(len(self)):
-            for c in args:
-                val[c].append(self[i].get(c, **kwargs))
+        members = np.asarray(self).tolist()
+        plain = not kwargs and all(type(ind) is Individual for ind in members)
+        val = {}
+        for c in args:
+            name = "FEAS" if c == "feasible" else c
+            if plain and hasattr(Individual, name):      # an attribute of the class: what ``Individual.get`` returns
+                val[c] = list(map(attrgetter(name), members))
+            else:
+                val[c] = [ind.get(c, **kwargs) for ind in members]
 
         res = []
         for c in args:

@@ -32,6 +32,17 @@ def _latin_hypercube_numpy(
     return X
 
 
+def _scipy_random_lhs(n: int, d: int, scramble: bool, rng: np.random.Generator) -> np.ndarray:
+    """The sample of ``scipy.stats.qmc.LatinHypercube(d, rng=rng).random(n)``, bit for bit, without loading scipy.stats
+    (0.7 s). Like SciPy, it draws from a generator spawned from ``rng``."""
+    child = rng.spawn(1)[0]
+    offsets = child.uniform(size=(n, d)) if scramble else 0.5
+    perms = np.tile(np.arange(1, n + 1), (d, 1))
+    for i in range(d):
+        child.shuffle(perms[i, :])
+    return (perms.T - offsets) / n
+
+
 class LatinHypercubeSampling(Sampling):
     """
     Latin Hypercube Sampling (LHS) operator for continuous decision variables.
@@ -80,18 +91,16 @@ class LatinHypercubeSampling(Sampling):
             rng = fallback_rng()
 
         X = None
-        try:
-            from scipy.stats import qmc  # slow to load: only when a sample is drawn
+        if self.optimization is None:
+            X = _scipy_random_lhs(n_samples, n_var, self.scramble, rng)
+        else:
+            try:
+                from scipy.stats import qmc  # slow to load: only for an optimized design
 
-            sampler = qmc.LatinHypercube(
-                d=n_var,
-                scramble=self.scramble,
-                optimization=self.optimization,
-                seed=rng,
-            )
-            X = sampler.random(n=n_samples)
-        except Exception:
-            X = None
+                X = qmc.LatinHypercube(d=n_var, scramble=self.scramble, optimization=self.optimization,
+                                       seed=rng).random(n=n_samples)
+            except Exception:
+                X = None
 
         if X is None:
             X = _latin_hypercube_numpy(n_samples, n_var, self.scramble, rng)
